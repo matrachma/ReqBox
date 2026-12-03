@@ -1,8 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -52,9 +55,8 @@ func (s *Server) handleImportCurl(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	spec, err := importers.ParseCurl(in.Content)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "cURL: "+err.Error())
+	spec, ok := s.importCurlResponse(w, r.Context(), in.Content)
+	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, importOutput{Kind: importers.KindCurl, Request: &spec,
@@ -98,9 +100,8 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 
 	switch kind {
 	case importers.KindCurl:
-		spec, err := importers.ParseCurl(in.Content)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "cURL: "+err.Error())
+		spec, ok := s.importCurlResponse(w, ctx, in.Content)
+		if !ok {
 			return
 		}
 		out.Request = &spec
@@ -203,12 +204,98 @@ func (s *Server) handleExportCode(w http.ResponseWriter, r *http.Request) {
 		}
 		spec = interpolate.New(env.VarMap()).Spec(spec)
 	}
-	code, err := exporters.Export(in.Format, in.Name, spec)
+	var opts exporters.ExportOptions
+	if strings.EqualFold(in.Format, "curl") {
+		proxy, err := s.resolveExportProxy(r.Context(), spec.Options.Proxy)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		opts.Proxy = proxy
+	}
+	code, err := exporters.ExportWithOptions(in.Format, in.Name, spec, opts)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"format": in.Format, "code": code})
+}
+
+func (s *Server) importCurlResponse(w http.ResponseWriter, ctx context.Context, content string) (model.RequestSpec, bool) {
+	spec, proxyURL, err := importers.ParseCurlWithProxy(content)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "cURL: "+err.Error())
+		return spec, false
+	}
+	if proxyURL != "" {
+		matchedID, err := s.matchSavedProxy(ctx, proxyURL)
+		if err != nil {
+			writeStoreError(w, err)
+			return spec, false
+		}
+		if matchedID != "" {
+			spec.Options.Proxy = matchedID
+		}
+	}
+	return spec, true
+}
+
+func normalizeProxyMatchURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil && u.Scheme != "" {
+		u.Scheme = strings.ToLower(u.Scheme)
+		return u.String()
+	}
+	return raw
+}
+
+func (s *Server) matchSavedProxy(ctx context.Context, rawURL string) (string, error) {
+	target := normalizeProxyMatchURL(rawURL)
+	if target == "" {
+		return "", nil
+	}
+	proxies, err := s.store.ListProxies(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range proxies {
+		if p.URL == target {
+			return strconv.FormatInt(p.ID, 10), nil
+		}
+	}
+	return "", nil
+}
+
+func (s *Server) resolveExportProxy(ctx context.Context, choice string) (*exporters.Proxy, error) {
+	choice = strings.TrimSpace(choice)
+	if choice == "direct" {
+		return nil, nil
+	}
+	var id int64
+	if choice == "" {
+		defID, err := s.store.DefaultProxyID(ctx)
+		if err != nil || defID == nil {
+			return nil, err
+		}
+		id = *defID
+	} else {
+		parsed, err := strconv.ParseInt(choice, 10, 64)
+		if err != nil || parsed <= 0 {
+			return nil, nil
+		}
+		id = parsed
+	}
+	p, err := s.store.GetProxy(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &exporters.Proxy{URL: p.URL, Username: p.Username, Password: p.Password}, nil
 }
 
 func remapCollectionProxies(col *model.CollectionDoc, idMap map[string]string) {

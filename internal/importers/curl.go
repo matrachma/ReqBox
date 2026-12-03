@@ -131,9 +131,10 @@ var curlValueFlags = map[string]string{
 	"-b": "cookie", "--cookie": "cookie",
 	"--url": "url",
 	"-m":    "max-time", "--max-time": "max-time",
+	"-x":    "proxy", "--proxy": "proxy",
 	"--oauth2-bearer": "bearer",
 	// accepted but ignored
-	"-o": "", "--output": "", "--connect-timeout": "", "-x": "", "--proxy": "", "-w": "", "--write-out": "",
+	"-o": "", "--output": "", "--connect-timeout": "", "-U": "", "--proxy-user": "", "-w": "", "--write-out": "",
 	"--retry": "", "-c": "", "--cookie-jar": "", "--cacert": "", "--cert": "", "--key": "", "-r": "", "--range": "",
 	"--resolve": "", "--limit-rate": "", "-T": "", "--upload-file": "", "-E": "", "--max-redirs": "",
 }
@@ -151,23 +152,31 @@ var jsonLike = regexp.MustCompile(`^\s*[\[{]`)
 
 // ParseCurl parses a cURL command into a request spec.
 func ParseCurl(cmd string) (model.RequestSpec, error) {
+	spec, _, err := ParseCurlWithProxy(cmd)
+	return spec, err
+}
+
+// ParseCurlWithProxy parses a cURL command into a request spec and returns
+// any -x / --proxy URL found in the command.
+func ParseCurlWithProxy(cmd string) (model.RequestSpec, string, error) {
 	spec := model.NewRequestSpec()
 	words, err := tokenize(strings.TrimSpace(cmd))
 	if err != nil {
-		return spec, err
+		return spec, "", err
 	}
 	if len(words) == 0 {
-		return spec, errors.New("empty command")
+		return spec, "", errors.New("empty command")
 	}
 	if words[0] == "curl" || strings.HasSuffix(words[0], "/curl") || words[0] == "curl.exe" {
 		words = words[1:]
 	} else if !strings.HasPrefix(words[0], "-") && !strings.Contains(words[0], ".") && !strings.Contains(words[0], ":") {
-		return spec, errors.New("not a curl command")
+		return spec, "", errors.New("not a curl command")
 	}
 
 	var (
 		method                  string
 		rawURL                  string
+		proxyURL                string
 		dataParts               []string
 		formFields              []model.MultipartField
 		getMode, head, jsonFlag bool
@@ -252,6 +261,8 @@ func ParseCurl(cmd string) (model.RequestSpec, error) {
 			if f, err := strconv.ParseFloat(val, 64); err == nil && f > 0 {
 				spec.Options.TimeoutMs = int(f * 1000)
 			}
+		case "proxy":
+			proxyURL = strings.TrimSpace(val)
 		case "get":
 			getMode = true
 		case "insecure":
@@ -280,7 +291,7 @@ func ParseCurl(cmd string) (model.RequestSpec, error) {
 				val := inline
 				if !hasInline {
 					if i+1 >= len(words) {
-						return spec, fmt.Errorf("flag %s needs a value", name)
+						return spec, "", fmt.Errorf("flag %s needs a value", name)
 					}
 					i++
 					val = words[i]
@@ -298,7 +309,7 @@ func ParseCurl(cmd string) (model.RequestSpec, error) {
 				val := w[j+1:]
 				if val == "" {
 					if i+1 >= len(words) {
-						return spec, fmt.Errorf("flag %s needs a value", f)
+						return spec, "", fmt.Errorf("flag %s needs a value", f)
 					}
 					i++
 					val = words[i]
@@ -313,7 +324,7 @@ func ParseCurl(cmd string) (model.RequestSpec, error) {
 	}
 
 	if rawURL == "" {
-		return spec, errors.New("no URL found in curl command")
+		return spec, "", errors.New("no URL found in curl command")
 	}
 	spec.URL = rawURL
 
@@ -376,7 +387,7 @@ func ParseCurl(cmd string) (model.RequestSpec, error) {
 			}
 		}
 	}
-	return spec, nil
+	return spec, proxyURL, nil
 }
 
 func cutPrefixFold(s, prefix string) (string, bool) {

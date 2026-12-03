@@ -139,3 +139,46 @@ func TestPythonAndFetch(t *testing.T) {
 		t.Error("expected unknown format error")
 	}
 }
+
+func TestCurlProxy(t *testing.T) {
+	s := model.NewRequestSpec()
+	s.URL = "https://api.example.com/items"
+
+	noAuth := CurlWithProxy(s, &Proxy{URL: "http://127.0.0.1:8080"})
+	if !strings.Contains(noAuth, "-x 'http://127.0.0.1:8080'") {
+		t.Errorf("expected -x flag, got:\n%s", noAuth)
+	}
+	if strings.Contains(noAuth, " -U ") {
+		t.Errorf("unexpected -U flag without credentials:\n%s", noAuth)
+	}
+
+	withAuth := CurlWithProxy(s, &Proxy{URL: "socks5h://127.0.0.1:1080", Username: "al'ice", Password: "s3'cret"})
+	if !strings.Contains(withAuth, "-x 'socks5h://127.0.0.1:1080'") {
+		t.Errorf("expected -x flag, got:\n%s", withAuth)
+	}
+	if !strings.Contains(withAuth, `-U 'al'\''ice:s3'\''cret'`) {
+		t.Errorf("expected quoted -U flag, got:\n%s", withAuth)
+	}
+
+	userOnly := CurlWithProxy(s, &Proxy{URL: "http://127.0.0.1:8080", Username: "bob"})
+	if !strings.Contains(userOnly, "-U 'bob:'") {
+		t.Errorf("expected -U 'bob:', got:\n%s", userOnly)
+	}
+
+	none := CurlWithProxy(s, nil)
+	if strings.Contains(none, " -x ") || strings.Contains(none, " -U ") {
+		t.Errorf("unexpected proxy flags for nil proxy:\n%s", none)
+	}
+
+	// Non-cURL formats must leave proxies out even when ExportWithOptions is given a proxy.
+	opts := ExportOptions{Proxy: &Proxy{URL: "http://127.0.0.1:8080", Username: "u", Password: "p"}}
+	for _, format := range []string{"python", "fetch", "http"} {
+		out, err := ExportWithOptions(format, "Req", s, opts)
+		if err != nil {
+			t.Fatalf("ExportWithOptions(%s): %v", format, err)
+		}
+		if strings.Contains(out, "127.0.0.1:8080") {
+			t.Errorf("%s unexpectedly included proxy:\n%s", format, out)
+		}
+	}
+}
