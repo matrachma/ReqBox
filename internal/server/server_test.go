@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/matrachma/reqbox/internal/config"
 	"github.com/matrachma/reqbox/internal/db"
 	"github.com/matrachma/reqbox/internal/executor"
+	"github.com/matrachma/reqbox/internal/model"
 	"github.com/matrachma/reqbox/internal/store"
 )
 
@@ -802,5 +804,227 @@ func TestExecuteDefaultProxyOrder(t *testing.T) {
 	call(t, c, "GET", ts.URL+"/api/history/"+itoa(hist[4].ID), nil, &entry)
 	if entry.Proxy != "DefProxy" || entry.Request.Options.Proxy != "" {
 		t.Fatalf("history entry = proxy:%q options.proxy:%q", entry.Proxy, entry.Request.Options.Proxy)
+	}
+}
+
+func TestExecuteSOCKS5InBandError(t *testing.T) {
+	// TCP listener that immediately responds with an invalid SOCKS version.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte{0x04, 0x00})
+			c.Close()
+		}
+	}()
+
+	ts, c := newTestServer(t, "")
+	var p store.Proxy
+	if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
+		"name":     "SSH Tunnel",
+		"url":      "socks5h://" + ln.Addr().String(),
+		"username": "u",
+		"password": "p",
+	}, &p); code != 201 {
+		t.Fatalf("create proxy = %d", code)
+	}
+
+	var out executeOutput
+	code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     "http://internal.example.onion/status",
+			"options": map[string]any{"proxy": itoa(p.ID)},
+		},
+	}, &out)
+	if code != 200 || out.Response != nil || !strings.Contains(out.Error, "SOCKS5") {
+		t.Fatalf("expected HTTP 200 in-band SOCKS5 error, got code=%d out=%+v", code, out)
+	}
+	if out.Proxy != "SSH Tunnel" || out.HistoryID == 0 {
+		t.Fatalf("expected proxy label and historyId, got out=%+v", out)
+	}
+}
+
+func TestBackupRestoreProxies(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok:" + r.URL.Path))
+	}))
+	defer target.Close()
+
+	var recordedAuth []string
+	fakeProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recordedAuth = append(recordedAuth, r.Header.Get("Proxy-Authorization"))
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer fakeProxy.Close()
+
+	// Source server: create authenticated proxy + collection with nested folder and requests.
+	ts1, c1 := newTestServer(t, "")
+	var corp store.Proxy
+	if code := call(t, c1, "POST", ts1.URL+"/api/proxies", map[string]any{
+		"name":     "Corp",
+		"url":      fakeProxy.URL,
+		"username": "alice",
+		"password": "s3cr3t",
+	}, &corp); code != 201 {
+		t.Fatalf("create proxy = %d", code)
+	}
+
+	var col store.Collection
+	if code := call(t, c1, "POST", ts1.URL+"/api/collections", map[string]any{"name": "API"}, &col); code != 201 {
+		t.Fatalf("create collection = %d", code)
+	}
+	var folder store.Folder
+	if code := call(t, c1, "POST", ts1.URL+"/api/folders", map[string]any{
+		"collectionId": col.ID,
+		"name":         "Admin",
+	}, &folder); code != 201 {
+		t.Fatalf("create folder = %d", code)
+	}
+
+	createReq := func(folderID *int64, name, proxyOpt string) {
+		body := map[string]any{
+			"collectionId": col.ID,
+			"name":         name,
+			"spec": map[string]any{
+				"method":  "GET",
+				"url":     target.URL + "/" + name,
+				"options": map[string]any{"proxy": proxyOpt},
+			},
+		}
+		if folderID != nil {
+			body["folderId"] = *folderID
+		}
+		if code := call(t, c1, "POST", ts1.URL+"/api/requests", body, nil); code != 201 {
+			t.Fatalf("create request %s = %d", name, code)
+		}
+	}
+	createReq(nil, "DirectCall", "direct")
+	createReq(nil, "InheritCall", "")
+	createReq(&folder.ID, "PinnedCall", itoa(corp.ID))
+	createReq(&folder.ID, "StaleCall", "999")
+
+	// Export backup and verify proxies + credentials are present.
+	resp, err := c1.Get(ts1.URL + "/api/export/backup")
+	if err != nil {
+		t.Fatalf("export backup: %v", err)
+	}
+	backupBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	var exported struct {
+		Format  string `json:"format"`
+		Proxies []struct {
+			ID       int64  `json:"id"`
+			Name     string `json:"name"`
+			URL      string `json:"url"`
+			Username string `json:"username"`
+			Password string `json:"password"`
+		} `json:"proxies"`
+	}
+	if err := json.Unmarshal(backupBytes, &exported); err != nil {
+		t.Fatalf("unmarshal backup: %v", err)
+	}
+	if len(exported.Proxies) != 1 || exported.Proxies[0].ID != corp.ID ||
+		exported.Proxies[0].Name != "Corp" || exported.Proxies[0].URL != fakeProxy.URL ||
+		exported.Proxies[0].Username != "alice" || exported.Proxies[0].Password != "s3cr3t" {
+		t.Fatalf("exported proxies = %+v, want Corp with credentials", exported.Proxies)
+	}
+
+	// Destination server: pre-create a proxy so restored Corp gets a different ID.
+	ts2, c2 := newTestServer(t, "")
+	var existing store.Proxy
+	if code := call(t, c2, "POST", ts2.URL+"/api/proxies", map[string]any{
+		"name": "Existing",
+		"url":  "http://127.0.0.1:8888",
+	}, &existing); code != 201 {
+		t.Fatalf("create existing proxy = %d", code)
+	}
+
+	var imp importOutput
+	if code := call(t, c2, "POST", ts2.URL+"/api/import", map[string]any{
+		"content": string(backupBytes),
+	}, &imp); code != 200 || imp.Kind != "reqbox" || len(imp.Collections) != 1 {
+		t.Fatalf("import backup = %d %+v", code, imp)
+	}
+
+	var proxies2 []store.Proxy
+	call(t, c2, "GET", ts2.URL+"/api/proxies", nil, &proxies2)
+	if len(proxies2) != 2 {
+		t.Fatalf("restored proxies = %+v, want 2", proxies2)
+	}
+	restoredCorp := proxies2[1]
+	if restoredCorp.ID == corp.ID || restoredCorp.Name != "Corp" || restoredCorp.URL != fakeProxy.URL ||
+		restoredCorp.Username != "alice" || !restoredCorp.HasPassword {
+		t.Fatalf("restored proxy = %+v (old id=%d)", restoredCorp, corp.ID)
+	}
+
+	// Verify restored requests kept direct/inherit/unknown and remapped pinned proxy ID.
+	var tree []store.CollectionNode
+	call(t, c2, "GET", ts2.URL+"/api/collections", nil, &tree)
+	if len(tree) != 1 || len(tree[0].Requests) != 2 || len(tree[0].Folders) != 1 || len(tree[0].Folders[0].Requests) != 2 {
+		t.Fatalf("restored tree = %+v", tree)
+	}
+	gotProxyOpt := map[string]string{}
+	var pinnedSpec model.RequestSpec
+	checkReq := func(id int64) {
+		var r store.Request
+		call(t, c2, "GET", ts2.URL+"/api/requests/"+itoa(id), nil, &r)
+		gotProxyOpt[r.Name] = r.Spec.Options.Proxy
+		if r.Name == "PinnedCall" {
+			pinnedSpec = r.Spec
+		}
+	}
+	for _, rs := range tree[0].Requests {
+		checkReq(rs.ID)
+	}
+	for _, rs := range tree[0].Folders[0].Requests {
+		checkReq(rs.ID)
+	}
+	if gotProxyOpt["DirectCall"] != "direct" ||
+		gotProxyOpt["InheritCall"] != "" ||
+		gotProxyOpt["PinnedCall"] != itoa(restoredCorp.ID) ||
+		gotProxyOpt["StaleCall"] != "999" {
+		t.Fatalf("restored request proxy options = %+v (want PinnedCall=%q)", gotProxyOpt, itoa(restoredCorp.ID))
+	}
+
+	// Executing the restored pinned request uses the remapped proxy AND restored credentials.
+	var out executeOutput
+	if code := call(t, c2, "POST", ts2.URL+"/api/execute", map[string]any{
+		"request": pinnedSpec,
+	}, &out); code != 200 || out.Error != "" || out.Response == nil || out.Response.Body != "ok:/PinnedCall" {
+		t.Fatalf("execute restored pinned request = %d %+v", code, out)
+	}
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:s3cr3t"))
+	if out.Proxy != "Corp" || len(recordedAuth) != 1 || recordedAuth[0] != wantAuth {
+		t.Fatalf("executed proxy=%q recordedAuth=%v want %q", out.Proxy, recordedAuth, wantAuth)
+	}
+
+	// Legacy backup without proxies field still imports cleanly.
+	legacyJSON := `{"format":"reqbox-backup","version":1,"exportedAt":"2026-01-01T00:00:00Z","collections":[{"name":"Legacy","requests":[{"name":"Old","spec":{"method":"GET","url":"http://example.com"}}]}],"environments":[]}`
+	var legacyImp importOutput
+	if code := call(t, c2, "POST", ts2.URL+"/api/import", map[string]any{
+		"content": legacyJSON,
+	}, &legacyImp); code != 200 || legacyImp.Kind != "reqbox" || len(legacyImp.Collections) != 1 {
+		t.Fatalf("legacy import = %d %+v", code, legacyImp)
 	}
 }

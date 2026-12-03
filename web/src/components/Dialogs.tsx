@@ -209,9 +209,10 @@ export function ImportDialog() {
         const parts: string[] = []
         for (const c of r.collections) parts.push(`collection “${c.name}” (${c.requests ?? 0} requests)`)
         for (const e of r.environments) parts.push(`environment “${e.name}”`)
-        toast(`Imported ${parts.join(', ')}`, 'success')
+        for (const p of r.proxies ?? []) parts.push(`proxy “${p.name}”`)
+        toast(parts.length ? `Imported ${parts.join(', ')}` : 'Import complete', 'success')
         await loadAll()
-        setView(r.collections.length ? 'collections' : 'envs')
+        setView(r.collections.length ? 'collections' : r.environments.length ? 'envs' : 'more')
       }
       setContent('')
       setFileName('')
