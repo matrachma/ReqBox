@@ -1,0 +1,123 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'JetBrains Mono', 'SFMono-Regular', 'Cascadia Code', 'Roboto Mono', Menlo, Consolas, monospace;
+  --color-bg: #0b0e14;
+  --color-panel: #11151d;
+  --color-panel-2: #171c26;
+  --color-line: #252b37;
+  --color-muted: #8b93a3;
+  --color-fg: #e6e8ee;
+  --color-accent: #f97316;
+  --color-accent-2: #fb923c;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-bg text-fg font-sans antialiased;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  input,
+  textarea,
+  select,
+  button {
+    font: inherit;
+    color: inherit;
+  }
+  /* 16px inputs prevent mobile browsers from zooming on focus */
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
+  @media (min-width: 1024px) {
+    input,
+    textarea,
+    select {
+      font-size: 0.875rem;
+    }
+  }
+  ::selection {
+    background: rgb(249 115 22 / 0.35);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2c3341 transparent;
+  }
+}
+
+@utility field {
+  @apply w-full min-h-11 rounded-lg border border-line bg-panel-2 px-3 py-2 outline-none placeholder:text-muted/60 focus:border-accent/70 focus:ring-1 focus:ring-accent/40;
+}
+
+@utility field-sm {
+  @apply w-full min-h-10 rounded-md border border-line bg-panel-2 px-2.5 py-1.5 outline-none placeholder:text-muted/50 focus:border-accent/70;
+}
+
+@utility btn {
+  @apply inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors select-none disabled:opacity-50 active:scale-[0.98];
+}
+
+@utility btn-primary {
+  @apply btn bg-accent text-black hover:bg-accent-2;
+}
+
+@utility btn-ghost {
+  @apply btn text-fg/90 hover:bg-white/5;
+}
+
+@utility btn-outline {
+  @apply btn border border-line bg-panel-2 hover:bg-white/5;
+}
+
+@utility btn-danger {
+  @apply btn bg-red-500/90 text-white hover:bg-red-500;
+}
+
+@utility chip {
+  @apply inline-flex min-h-9 shrink-0 items-center rounded-full px-3.5 text-sm whitespace-nowrap transition-colors;
+}
+
+@utility label {
+  @apply mb-1 block text-xs font-medium tracking-wide text-muted uppercase;
+}
+
+@utility mono {
+  @apply font-mono;
+}
+
+@utility safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* CodeMirror sizing */
+.cm-editor {
+  height: 100%;
+  font-size: 13px;
+}
+.cm-editor.cm-focused {
+  outline: none;
+}
+.cm-scroller {
+  font-family: var(--font-mono) !important;
+  overflow: auto;
+}
+.cm-var {
+  color: #fb923c;
+  background: rgb(249 115 22 / 0.12);
+  border-radius: 3px;
+}
