@@ -115,7 +115,7 @@ export default function ProxiesPanel({ onBack }: { onBack: () => void }) {
                 )}
               </button>
               <button
-                className="btn-ghost shrink-0 text-muted hover:text-red-400"
+                className="btn-ghost shrink-0 text-muted hover:text-danger"
                 onClick={() => void remove(p)}
                 aria-label={`Delete ${p.name}`}
               >
@@ -203,7 +203,7 @@ function ProxyForm({
         {proxy && onDelete && (
           <button
             type="button"
-            className="btn-ghost text-red-400"
+            className="btn-ghost text-danger"
             onClick={async () => {
               if (await onDelete(proxy)) onDone()
             }}
@@ -314,7 +314,7 @@ function ProxyForm({
           </div>
 
           {error && (
-            <div role="alert" className="rounded-lg border border-red-500/30 bg-red-950/30 px-3 py-2 text-xs text-red-300">
+            <div role="alert" className="rounded-lg border border-err-border bg-err-bg px-3 py-2 text-xs text-err-title">
               {error}
             </div>
           )}

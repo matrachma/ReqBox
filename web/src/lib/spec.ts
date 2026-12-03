@@ -45,7 +45,7 @@ export function formatProxyMeta(proxy?: string): string {
 }
 
 export type RequestProxyInfo = {
-  kind: 'inherit' | 'direct' | 'proxy' | 'missing'
+  kind: 'inherit' | 'direct' | 'proxy' | 'loading' | 'missing'
   label: string
 }
 
@@ -66,11 +66,13 @@ export function describeRequestProxy(
   proxyOption: string,
   proxies: Pick<Proxy, 'id' | 'name'>[],
   defaultProxyId: number | null | undefined = null,
+  proxiesLoaded = true,
 ): RequestProxyInfo {
   if (!proxyOption) return { kind: 'inherit', label: inheritProxyLabel(proxies, defaultProxyId) }
   if (proxyOption === 'direct') return { kind: 'direct', label: 'Direct' }
   const found = proxies.find((p) => String(p.id) === proxyOption)
   if (found) return { kind: 'proxy', label: found.name }
+  if (!proxiesLoaded) return { kind: 'loading', label: `Proxy #${proxyOption}` }
   return { kind: 'missing', label: `Missing (#${proxyOption})` }
 }
 

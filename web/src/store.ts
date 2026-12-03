@@ -45,6 +45,7 @@ interface AppState {
   envs: Environment[]
   activeEnvId: number | null
   proxies: Proxy[]
+  proxiesLoaded: boolean
   defaultProxyId: number | null
   history: HistorySummary[]
   // editor
@@ -106,6 +107,7 @@ export const useApp = create<AppState>()(
       envs: [],
       activeEnvId: null,
       proxies: [],
+      proxiesLoaded: false,
       defaultProxyId: null,
       history: [],
       draft: emptyDraft(),
@@ -163,7 +165,7 @@ export const useApp = create<AppState>()(
       refreshProxies: async () => {
         try {
           const [proxies, def] = await Promise.all([api.proxies(), api.defaultProxy()])
-          set({ proxies, defaultProxyId: def.id })
+          set({ proxies, defaultProxyId: def.id, proxiesLoaded: true })
         } catch (e) {
           if (!(e instanceof ApiError && e.status === 401)) get().toast(errMsg(e), 'error')
         }

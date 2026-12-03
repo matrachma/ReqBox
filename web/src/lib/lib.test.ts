@@ -109,6 +109,9 @@ describe('proxy labels', () => {
     expect(describeRequestProxy('direct', proxies, 1)).toEqual({ kind: 'direct', label: 'Direct' })
     expect(describeRequestProxy('2', proxies, 1)).toEqual({ kind: 'proxy', label: 'Corp' })
     expect(describeRequestProxy('99', proxies, 1)).toEqual({ kind: 'missing', label: 'Missing (#99)' })
+    expect(describeRequestProxy('99', [], 1, false)).toEqual({ kind: 'loading', label: 'Proxy #99' })
+    expect(describeRequestProxy('99', [], 1, true)).toEqual({ kind: 'missing', label: 'Missing (#99)' })
+    expect(describeRequestProxy('2', proxies, 1, false)).toEqual({ kind: 'proxy', label: 'Corp' })
   })
 })
 
