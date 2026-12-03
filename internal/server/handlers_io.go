@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/matrachma/reqbox/internal/importers"
 	"github.com/matrachma/reqbox/internal/interpolate"
 	"github.com/matrachma/reqbox/internal/model"
+	"github.com/matrachma/reqbox/internal/store"
 )
 
 func nowISO() string { return time.Now().UTC().Format(time.RFC3339) }
@@ -41,6 +43,7 @@ type importOutput struct {
 	Kind         string             `json:"kind"`
 	Collections  []importedRef      `json:"collections"`
 	Environments []importedRef      `json:"environments"`
+	Proxies      []importedRef      `json:"proxies,omitempty"`
 	Request      *model.RequestSpec `json:"request,omitempty"`
 }
 
@@ -142,8 +145,27 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "not a ReqBox backup")
 			return
 		}
-		for _, c := range b.Collections {
-			if !addCollection(c) {
+		idMap := make(map[string]string, len(b.Proxies))
+		for _, p := range b.Proxies {
+			pw := p.Password
+			created, err := s.store.CreateProxy(ctx, store.ProxyInput{
+				Name:     p.Name,
+				URL:      p.URL,
+				Username: p.Username,
+				Password: &pw,
+			})
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			out.Proxies = append(out.Proxies, importedRef{ID: created.ID, Name: created.Name})
+			if p.ID > 0 {
+				idMap[strconv.FormatInt(p.ID, 10)] = strconv.FormatInt(created.ID, 10)
+			}
+		}
+		for i := range b.Collections {
+			remapCollectionProxies(&b.Collections[i], idMap)
+			if !addCollection(b.Collections[i]) {
 				return
 			}
 		}
@@ -189,6 +211,29 @@ func (s *Server) handleExportCode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"format": in.Format, "code": code})
 }
 
+func remapCollectionProxies(col *model.CollectionDoc, idMap map[string]string) {
+	if len(idMap) == 0 {
+		return
+	}
+	remapRequestProxies(col.Requests, idMap)
+	remapFolderProxies(col.Folders, idMap)
+}
+
+func remapFolderProxies(folders []model.FolderDoc, idMap map[string]string) {
+	for i := range folders {
+		remapRequestProxies(folders[i].Requests, idMap)
+		remapFolderProxies(folders[i].Folders, idMap)
+	}
+}
+
+func remapRequestProxies(reqs []model.RequestDoc, idMap map[string]string) {
+	for i := range reqs {
+		if newID, ok := idMap[reqs[i].Spec.Options.Proxy]; ok {
+			reqs[i].Spec.Options.Proxy = newID
+		}
+	}
+}
+
 func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cols, err := s.store.ExportAllCollections(ctx)
@@ -201,8 +246,20 @@ func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	proxies, err := s.store.ListProxies(ctx)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	includeSecrets := truthy(r.URL.Query().Get("secrets"))
-	b := model.Backup{Format: model.BackupFormat, Version: 1, ExportedAt: nowISO(), Collections: cols, Environments: []model.EnvironmentDoc{}}
+	b := model.Backup{
+		Format:       model.BackupFormat,
+		Version:      1,
+		ExportedAt:   nowISO(),
+		Collections:  cols,
+		Environments: []model.EnvironmentDoc{},
+		Proxies:      []model.ProxyDoc{},
+	}
 	for _, e := range envs {
 		doc := model.EnvironmentDoc{Name: e.Name, Variables: []model.Variable{}}
 		for _, v := range e.Variables {
@@ -212,6 +269,15 @@ func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
 			doc.Variables = append(doc.Variables, v)
 		}
 		b.Environments = append(b.Environments, doc)
+	}
+	for _, p := range proxies {
+		b.Proxies = append(b.Proxies, model.ProxyDoc{
+			ID:       p.ID,
+			Name:     p.Name,
+			URL:      p.URL,
+			Username: p.Username,
+			Password: p.Password,
+		})
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="reqbox-backup-`+time.Now().Format("20060102-150405")+`.json"`)
 	writeJSON(w, http.StatusOK, b)

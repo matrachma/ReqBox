@@ -257,6 +257,15 @@ func (c *CollectionDoc) CountRequests() int {
 	return len(c.Requests) + count(c.Folders)
 }
 
+// ProxyDoc is a portable saved proxy (backup export/restore).
+type ProxyDoc struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+}
+
 // Backup is the full ReqBox export format.
 type Backup struct {
 	Format       string           `json:"format"` // "reqbox-backup"
@@ -264,6 +273,7 @@ type Backup struct {
 	ExportedAt   string           `json:"exportedAt"`
 	Collections  []CollectionDoc  `json:"collections"`
 	Environments []EnvironmentDoc `json:"environments"`
+	Proxies      []ProxyDoc       `json:"proxies,omitempty"`
 }
 
 // BackupFormat identifies ReqBox backup documents.
