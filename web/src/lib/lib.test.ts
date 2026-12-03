@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { compile, pathFromKeys, query } from './jsonpath'
 import { parseQuery, setQuery } from './url'
-import { normalizeSpec, syncParamsFromUrl } from './spec'
+import { describeRequestProxy, formatProxyMeta, inheritProxyLabel, normalizeSpec, syncParamsFromUrl } from './spec'
 import { bodyKind, prettyMarkup } from './format'
+import { applyTheme, parseTheme, resolveTheme, THEME_COLORS } from './theme'
 
 const doc = {
   access_token: 'abc',
@@ -76,6 +77,41 @@ describe('url params sync', () => {
     expect(s.method).toBe('POST')
     expect(s.params).toHaveLength(1)
     expect(s.options.verifySSL).toBe(true)
+    expect(s.options.proxy).toBe('')
+  })
+  it('defaults options.proxy to empty string and preserves explicit choices', () => {
+    expect(normalizeSpec({ options: { timeoutMs: 5000, followRedirects: false, verifySSL: true } as never }).options.proxy).toBe('')
+    expect(normalizeSpec({ options: { timeoutMs: 5000, followRedirects: true, verifySSL: true, proxy: 'direct' } }).options.proxy).toBe('direct')
+    expect(normalizeSpec({ options: { timeoutMs: 5000, followRedirects: true, verifySSL: true, proxy: '7' } }).options.proxy).toBe('7')
+  })
+})
+
+describe('proxy labels', () => {
+  it('formats response and history proxy metadata', () => {
+    expect(formatProxyMeta(undefined)).toBe('')
+    expect(formatProxyMeta('')).toBe('')
+    expect(formatProxyMeta('direct')).toBe('direct')
+    expect(formatProxyMeta('env')).toBe('env')
+    expect(formatProxyMeta('Burp')).toBe('via Burp')
+  })
+
+  it('resolves per-request proxy display state including inherit default and missing ids', () => {
+    const proxies = [
+      { id: 1, name: 'Burp' },
+      { id: 2, name: 'Corp' },
+    ]
+    expect(inheritProxyLabel(proxies, null)).toBe('Inherit (env)')
+    expect(inheritProxyLabel(proxies, 1)).toBe('Inherit (default: Burp)')
+    expect(inheritProxyLabel(proxies, 999)).toBe('Inherit (env)')
+
+    expect(describeRequestProxy('', proxies)).toEqual({ kind: 'inherit', label: 'Inherit (env)' })
+    expect(describeRequestProxy('', proxies, 1)).toEqual({ kind: 'inherit', label: 'Inherit (default: Burp)' })
+    expect(describeRequestProxy('direct', proxies, 1)).toEqual({ kind: 'direct', label: 'Direct' })
+    expect(describeRequestProxy('2', proxies, 1)).toEqual({ kind: 'proxy', label: 'Corp' })
+    expect(describeRequestProxy('99', proxies, 1)).toEqual({ kind: 'missing', label: 'Missing (#99)' })
+    expect(describeRequestProxy('99', [], 1, false)).toEqual({ kind: 'loading', label: 'Proxy #99' })
+    expect(describeRequestProxy('99', [], 1, true)).toEqual({ kind: 'missing', label: 'Missing (#99)' })
+    expect(describeRequestProxy('2', proxies, 1, false)).toEqual({ kind: 'proxy', label: 'Corp' })
   })
 })
 
@@ -89,5 +125,71 @@ describe('format', () => {
   })
   it('pretty prints markup', () => {
     expect(prettyMarkup('<a><b>1</b><c/></a>')).toBe('<a>\n  <b>1</b>\n  <c/>\n</a>')
+  })
+})
+
+describe('theme', () => {
+  it('parses stored theme with fallback to system', () => {
+    expect(parseTheme('dark')).toBe('dark')
+    expect(parseTheme('light')).toBe('light')
+    expect(parseTheme('system')).toBe('system')
+    expect(parseTheme(null)).toBe('system')
+    expect(parseTheme(undefined)).toBe('system')
+    expect(parseTheme('')).toBe('system')
+    expect(parseTheme('invalid')).toBe('system')
+  })
+
+  it('resolves preference with system scheme', () => {
+    expect(resolveTheme('dark', false)).toBe('dark')
+    expect(resolveTheme('dark', true)).toBe('dark')
+    expect(resolveTheme('light', false)).toBe('light')
+    expect(resolveTheme('light', true)).toBe('light')
+    expect(resolveTheme('system', true)).toBe('dark')
+    expect(resolveTheme('system', false)).toBe('light')
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('applies data-theme, colorScheme, and meta theme-color on document', () => {
+    const makeDoc = () => {
+      const rootAttrs = new Map<string, string>()
+      const themeMetaAttrs = new Map<string, string>()
+      const schemeMetaAttrs = new Map<string, string>()
+      const style = { colorScheme: '' }
+      return {
+        rootAttrs,
+        themeMetaAttrs,
+        schemeMetaAttrs,
+        style,
+        doc: {
+          documentElement: {
+            style,
+            setAttribute: (k: string, v: string) => rootAttrs.set(k, v),
+          },
+          querySelector: (sel: string) => {
+            if (sel === 'meta[name="theme-color"]') return { setAttribute: (k: string, v: string) => themeMetaAttrs.set(k, v) }
+            if (sel === 'meta[name="color-scheme"]') return { setAttribute: (k: string, v: string) => schemeMetaAttrs.set(k, v) }
+            return null
+          },
+        },
+      }
+    }
+
+    const light = makeDoc()
+    expect(applyTheme('light', light.doc)).toBe('light')
+    expect(light.rootAttrs.get('data-theme')).toBe('light')
+    expect(light.style.colorScheme).toBe('light')
+    expect(light.themeMetaAttrs.get('content')).toBe(THEME_COLORS.light)
+    expect(light.schemeMetaAttrs.get('content')).toBe('light')
+
+    const dark = makeDoc()
+    vi.stubGlobal('document', dark.doc)
+    expect(applyTheme('dark')).toBe('dark')
+    expect(dark.rootAttrs.get('data-theme')).toBe('dark')
+    expect(dark.style.colorScheme).toBe('dark')
+    expect(dark.themeMetaAttrs.get('content')).toBe(THEME_COLORS.dark)
+    expect(dark.schemeMetaAttrs.get('content')).toBe('dark')
   })
 })

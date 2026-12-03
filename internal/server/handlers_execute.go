@@ -3,7 +3,12 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -27,6 +32,7 @@ type executeInput struct {
 type executeOutput struct {
 	Response      *executor.Response `json:"response"`
 	Error         string             `json:"error,omitempty"`
+	Proxy         string             `json:"proxy,omitempty"`
 	ResolvedURL   string             `json:"resolvedUrl"`
 	Unresolved    []string           `json:"unresolved"`
 	Extracted     []extract.Result   `json:"extracted"`
@@ -69,21 +75,38 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 	resolver := interpolate.New(env.VarMap())
 	resolved := resolver.Spec(in.Request)
+	proxyMode, proxyURL, proxyLabel, proxyErr, err := s.resolveExecutionProxy(ctx, resolved)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
 	out := executeOutput{
+		Proxy:       proxyLabel,
 		ResolvedURL: executor.NormalizeURL(resolved.URL),
 		Unresolved:  resolver.Unresolved(in.Request.URL),
 		Extracted:   []extract.Result{},
 	}
 
 	start := time.Now()
-	resp, execErr := s.executors.Execute(ctx, &executor.Request{Spec: resolved})
-	if execErr != nil {
-		out.Error = execErr.Error()
+	var resp *executor.Response
+	if proxyErr != "" {
+		out.Error = proxyErr
 	} else {
-		out.Response = resp
-		if len(in.Request.Extractions) > 0 {
-			out.Extracted = extract.Apply(in.Request.Extractions, resp)
-			s.applyExtractions(ctx, env, &out)
+		var execErr error
+		resp, execErr = s.executors.Execute(ctx, &executor.Request{
+			Spec:      resolved,
+			ProxyMode: proxyMode,
+			ProxyURL:  proxyURL,
+		})
+		if execErr != nil {
+			out.Error = execErr.Error()
+		} else {
+			out.Response = resp
+			if len(in.Request.Extractions) > 0 {
+				out.Extracted = extract.Apply(in.Request.Extractions, resp)
+				s.applyExtractions(ctx, env, &out)
+			}
 		}
 	}
 
@@ -94,6 +117,7 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 			URL:       out.ResolvedURL,
 			Request:   in.Request,
 			Error:     out.Error,
+			Proxy:     out.Proxy,
 		}
 		if resp != nil {
 			h.Status = resp.Status
@@ -109,6 +133,82 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func proxyToExecutorURL(p store.Proxy) (*url.URL, string) {
+	u, err := url.Parse(p.URL)
+	if err != nil {
+		return nil, fmt.Sprintf("invalid proxy URL for %q: %v", p.Name, err)
+	}
+	if p.Username != "" || p.Password != "" {
+		u.User = url.UserPassword(p.Username, p.Password)
+	}
+	return u, ""
+}
+
+// lookupEffectiveSavedProxy resolves a request's proxy option ("", "direct", or a saved proxy ID)
+// to a stored proxy when one applies. missing is true only when an explicit proxy ID cannot be
+// parsed or no longer exists; a dangling global default is treated as unset (nil, false, nil).
+func (s *Server) lookupEffectiveSavedProxy(ctx context.Context, choice string) (proxy *store.Proxy, missing bool, err error) {
+	choice = strings.TrimSpace(choice)
+	switch choice {
+	case "direct":
+		return nil, false, nil
+	case "":
+		defID, err := s.store.DefaultProxyID(ctx)
+		if err != nil || defID == nil {
+			return nil, false, err
+		}
+		p, err := s.store.GetProxy(ctx, *defID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return &p, false, nil
+	default:
+		id, err := strconv.ParseInt(choice, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, true, nil
+		}
+		p, err := s.store.GetProxy(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, true, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return &p, false, nil
+	}
+}
+
+func (s *Server) resolveExecutionProxy(ctx context.Context, resolved model.RequestSpec) (mode executor.ProxyMode, proxyURL *url.URL, label string, execErrMsg string, storeErr error) {
+	choice := strings.TrimSpace(resolved.Options.Proxy)
+	if choice == "direct" {
+		return executor.ProxyDirect, nil, "direct", "", nil
+	}
+	p, missing, err := s.lookupEffectiveSavedProxy(ctx, choice)
+	if err != nil {
+		return "", nil, "", "", err
+	}
+	if missing {
+		return "", nil, "", fmt.Sprintf("selected proxy %q was not found", choice), nil
+	}
+	if p != nil {
+		u, errMsg := proxyToExecutorURL(*p)
+		if errMsg != "" {
+			return "", nil, p.Name, errMsg, nil
+		}
+		return executor.ProxyURL, u, p.Name, "", nil
+	}
+	label = "direct"
+	if u, err := executor.BuildURL(&resolved); err == nil {
+		if envURL, pErr := executor.ProxyFromEnv(&http.Request{URL: u}); pErr == nil && envURL != nil {
+			label = "env"
+		}
+	}
+	return executor.ProxyEnv, nil, label, "", nil
 }
 
 func (s *Server) applyExtractions(ctx context.Context, env *store.Environment, out *executeOutput) {

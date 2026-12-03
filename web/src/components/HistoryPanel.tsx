@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { BookmarkPlus, History, MoreVertical, RotateCcw, Trash2 } from 'lucide-react'
 import { api } from '../api'
 import { formatMs, statusClass, timeAgo } from '../lib/format'
+import { formatProxyMeta } from '../lib/spec'
 import { confirmAction, showActions, useApp } from '../store'
 import type { HistorySummary } from '../types'
 import { cx, Empty, MethodBadge } from './ui'
@@ -94,11 +95,12 @@ export default function HistoryPanel() {
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="mono block truncate text-[13px]">{h.url.replace(/^https?:\/\//, '')}</span>
-                    <span className="flex gap-3 text-xs text-muted">
-                      <span className={cx('mono font-semibold', h.error ? 'text-red-400' : statusClass(h.status))}>
+                    <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted">
+                      <span className={cx('mono font-semibold', h.error ? 'text-danger' : statusClass(h.status))}>
                         {h.error ? 'ERR' : h.status}
                       </span>
                       <span className="mono">{formatMs(h.durationMs)}</span>
+                      {h.proxy && <span className="mono">{formatProxyMeta(h.proxy)}</span>}
                       <span>{timeAgo(h.createdAt)}</span>
                     </span>
                   </span>

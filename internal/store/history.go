@@ -19,6 +19,7 @@ type HistorySummary struct {
 	DurationMs float64 `json:"durationMs"`
 	Size       int64   `json:"size"`
 	Error      string  `json:"error"`
+	Proxy      string  `json:"proxy"`
 	CreatedAt  string  `json:"createdAt"`
 }
 
@@ -38,6 +39,7 @@ type HistoryInput struct {
 	DurationMs float64
 	Size       int64
 	Error      string
+	Proxy      string
 	Request    model.RequestSpec
 	Response   any // JSON-serialisable snapshot, may be nil
 }
@@ -61,9 +63,9 @@ func (s *Store) AddHistory(ctx context.Context, in HistoryInput) (int64, error) 
 				reqID = nil
 			}
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO history(request_id, method, url, status, duration_ms, size, error, request, response)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			nullInt(reqID), in.Method, in.URL, in.Status, in.DurationMs, in.Size, in.Error, mustJSON(in.Request), resp)
+		res, err := tx.ExecContext(ctx, `INSERT INTO history(request_id, method, url, status, duration_ms, size, error, proxy, request, response)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			nullInt(reqID), in.Method, in.URL, in.Status, in.DurationMs, in.Size, in.Error, in.Proxy, mustJSON(in.Request), resp)
 		if err != nil {
 			return err
 		}
@@ -80,7 +82,7 @@ func (s *Store) ListHistory(ctx context.Context, limit int) ([]HistorySummary, e
 	if limit <= 0 || limit > s.historyLimit {
 		limit = s.historyLimit
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, request_id, method, url, status, duration_ms, size, error, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, request_id, method, url, status, duration_ms, size, error, proxy, created_at
 		FROM history ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -90,7 +92,7 @@ func (s *Store) ListHistory(ctx context.Context, limit int) ([]HistorySummary, e
 	for rows.Next() {
 		var h HistorySummary
 		var reqID sql.NullInt64
-		if err := rows.Scan(&h.ID, &reqID, &h.Method, &h.URL, &h.Status, &h.DurationMs, &h.Size, &h.Error, &h.CreatedAt); err != nil {
+		if err := rows.Scan(&h.ID, &reqID, &h.Method, &h.URL, &h.Status, &h.DurationMs, &h.Size, &h.Error, &h.Proxy, &h.CreatedAt); err != nil {
 			return nil, err
 		}
 		h.RequestID = ptrFromNull(reqID)
@@ -105,8 +107,8 @@ func (s *Store) GetHistory(ctx context.Context, id int64) (HistoryEntry, error) 
 	var reqID sql.NullInt64
 	var reqJSON string
 	var respJSON sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id, request_id, method, url, status, duration_ms, size, error, created_at, request, response
-		FROM history WHERE id = ?`, id).Scan(&h.ID, &reqID, &h.Method, &h.URL, &h.Status, &h.DurationMs, &h.Size, &h.Error, &h.CreatedAt, &reqJSON, &respJSON)
+	err := s.db.QueryRowContext(ctx, `SELECT id, request_id, method, url, status, duration_ms, size, error, proxy, created_at, request, response
+		FROM history WHERE id = ?`, id).Scan(&h.ID, &reqID, &h.Method, &h.URL, &h.Status, &h.DurationMs, &h.Size, &h.Error, &h.Proxy, &h.CreatedAt, &reqJSON, &respJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return h, ErrNotFound
 	}

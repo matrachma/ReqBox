@@ -81,28 +81,40 @@ func ptrFromNull(n sql.NullInt64) *int64 {
 
 // --- settings ---
 
-// GetSetting returns a setting value, or "" if unset.
-func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+func getSetting(ctx context.Context, q querier, key string) (string, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	err := q.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return v, err
 }
 
-// SetSetting stores a setting value.
-func (s *Store) SetSetting(ctx context.Context, key, value string) error {
-	_, err := s.db.ExecContext(ctx,
+func setSetting(ctx context.Context, q querier, key, value string) error {
+	_, err := q.ExecContext(ctx,
 		`INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
 		key, value)
 	return err
 }
 
+func deleteSetting(ctx context.Context, q querier, key string) error {
+	_, err := q.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key)
+	return err
+}
+
+// GetSetting returns a setting value, or "" if unset.
+func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	return getSetting(ctx, s.db, key)
+}
+
+// SetSetting stores a setting value.
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	return setSetting(ctx, s.db, key, value)
+}
+
 // DeleteSetting removes a setting.
 func (s *Store) DeleteSetting(ctx context.Context, key string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key)
-	return err
+	return deleteSetting(ctx, s.db, key)
 }
 
 // AllSettings returns every setting except internal ones (prefixed "_").

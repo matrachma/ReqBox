@@ -14,12 +14,29 @@ import (
 // Formats lists supported export formats.
 var Formats = []string{"curl", "http", "python", "fetch"}
 
+// Proxy describes an effective proxy for cURL export.
+type Proxy struct {
+	URL      string
+	Username string
+	Password string
+}
+
+// ExportOptions customizes code export rendering.
+type ExportOptions struct {
+	Proxy *Proxy
+}
+
 // Export renders spec in the given format.
 func Export(format string, name string, spec model.RequestSpec) (string, error) {
+	return ExportWithOptions(format, name, spec, ExportOptions{})
+}
+
+// ExportWithOptions renders spec in the given format with optional settings.
+func ExportWithOptions(format string, name string, spec model.RequestSpec, opts ExportOptions) (string, error) {
 	spec.Normalize()
 	switch strings.ToLower(format) {
 	case "curl":
-		return Curl(spec), nil
+		return CurlWithProxy(spec, opts.Proxy), nil
 	case "http", "jetbrains":
 		return HTTPFile(name, spec), nil
 	case "python", "requests":
@@ -154,6 +171,11 @@ func shellQuote(s string) string {
 
 // Curl renders a cURL command.
 func Curl(spec model.RequestSpec) string {
+	return CurlWithProxy(spec, nil)
+}
+
+// CurlWithProxy renders a cURL command, emitting -x (and -U when credentials are present) if proxy is set.
+func CurlWithProxy(spec model.RequestSpec, proxy *Proxy) string {
 	var parts []string
 	body := hasBody(spec)
 	switch {
@@ -200,6 +222,14 @@ func Curl(spec model.RequestSpec) string {
 	}
 	if spec.Options.TimeoutMs > 0 && spec.Options.TimeoutMs != 30000 {
 		parts = append(parts, fmt.Sprintf("--max-time %g", float64(spec.Options.TimeoutMs)/1000))
+	}
+	if proxy != nil {
+		if proxyURL := strings.TrimSpace(proxy.URL); proxyURL != "" {
+			parts = append(parts, "-x "+shellQuote(proxyURL))
+			if proxy.Username != "" || proxy.Password != "" {
+				parts = append(parts, "-U "+shellQuote(proxy.Username+":"+proxy.Password))
+			}
+		}
 	}
 	return strings.Join(parts, " \\\n  ")
 }

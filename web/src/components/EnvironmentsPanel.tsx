@@ -12,7 +12,7 @@ export function EnvSelector({ className }: { className?: string }) {
   return (
     <select
       aria-label="Active environment"
-      className={cx('min-h-10 max-w-[44vw] truncate rounded-lg border border-line bg-panel-2 px-2 text-sm outline-none', className)}
+      className={cx('min-h-10 min-w-0 max-w-[34vw] sm:max-w-[180px] truncate rounded-lg border border-line bg-panel-2 px-2 py-2 text-sm outline-none', className)}
       value={activeEnvId ?? ''}
       onChange={(e) => setActiveEnv(e.target.value ? Number(e.target.value) : null)}
     >
@@ -81,7 +81,7 @@ export default function EnvironmentsPanel() {
                 <span
                   className={cx(
                     'flex h-5 w-5 items-center justify-center rounded-full border',
-                    activeEnvId === e.id ? 'border-accent bg-accent text-black' : 'border-zinc-600',
+                    activeEnvId === e.id ? 'border-accent bg-accent text-on-accent' : 'border-control-border',
                   )}
                 >
                   {activeEnvId === e.id && <Check size={12} strokeWidth={3} />}
@@ -156,7 +156,7 @@ function EnvEditor({ env, onBack }: { env: Environment; onBack: () => void }) {
             setDirty(true)
           }}
         />
-        <button className="btn-ghost text-red-400" onClick={remove} aria-label="Delete environment">
+        <button className="btn-ghost text-danger" onClick={remove} aria-label="Delete environment">
           <Trash2 size={18} />
         </button>
       </div>
@@ -201,7 +201,7 @@ function EnvEditor({ env, onBack }: { env: Environment; onBack: () => void }) {
                 {v.secret ? <Lock size={16} /> : <KeyRound size={16} />}
               </button>
               <button
-                className="btn-ghost min-w-10 px-2 text-muted hover:text-red-400"
+                className="btn-ghost min-w-10 px-2 text-muted hover:text-danger"
                 onClick={() => {
                   setVars(vars.filter((_, j) => j !== i))
                   setDirty(true)

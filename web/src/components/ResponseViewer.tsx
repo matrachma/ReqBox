@@ -13,6 +13,7 @@ import {
   tryParseJSON,
 } from '../lib/format'
 import { pathFromKeys, query } from '../lib/jsonpath'
+import { formatProxyMeta } from '../lib/spec'
 import { promptText, useApp } from '../store'
 import JsonTree, { filterJson } from './JsonTree'
 import Code from './LazyCode'
@@ -51,12 +52,13 @@ function ResultView({ result }: { result: ExecuteResult }) {
   if (!r)
     return (
       <div className="p-4">
-        <div className="rounded-xl border border-red-500/30 bg-red-950/30 p-4">
-          <div className="mb-1 flex items-center gap-2 font-semibold text-red-300">
+        <div className="rounded-xl border border-err-border bg-err-bg p-4">
+          <div className="mb-1 flex items-center gap-2 font-semibold text-err-title">
             <AlertTriangle size={18} /> Request failed
           </div>
-          <p className="mono text-sm break-words text-red-100/90">{result.error}</p>
+          <p className="mono text-sm break-words text-err-fg">{result.error}</p>
           {result.resolvedUrl && <p className="mono mt-3 text-xs break-all text-muted">{result.resolvedUrl}</p>}
+          {result.proxy && <p className="mono mt-1 text-xs text-muted">Proxy: {formatProxyMeta(result.proxy)}</p>}
         </div>
         <Unresolved names={result.unresolved} />
       </div>
@@ -71,13 +73,13 @@ function ResultView({ result }: { result: ExecuteResult }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <StatusBar r={r} />
+      <StatusBar r={r} proxy={result.proxy} />
       <Unresolved names={result.unresolved} />
       <Tabs tabs={tabs} value={tab} onChange={setTab} className="border-b border-line px-2 py-1.5" />
       <div className="flex min-h-0 flex-1 flex-col">
         {tab === 'body' && <BodyView r={r} />}
         {tab === 'headers' && <HeadersView r={r} />}
-        {tab === 'timing' && <TimingView r={r} />}
+        {tab === 'timing' && <TimingView r={r} proxy={result.proxy} />}
         {tab === 'vars' && <VarsView result={result} />}
       </div>
     </div>
@@ -87,7 +89,7 @@ function ResultView({ result }: { result: ExecuteResult }) {
 function Unresolved({ names }: { names: string[] }) {
   if (!names.length) return null
   return (
-    <div className="mx-3 mt-2 flex items-start gap-2 rounded-lg border border-orange-500/30 bg-orange-950/30 px-3 py-2 text-xs text-orange-200">
+    <div className="mx-3 mt-2 flex items-start gap-2 rounded-lg border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn-fg">
       <AlertTriangle size={14} className="mt-0.5 shrink-0" />
       <span>
         Unresolved variables: <span className="mono">{names.map((n) => `{{${n}}}`).join(' ')}</span>
@@ -96,7 +98,8 @@ function Unresolved({ names }: { names: string[] }) {
   )
 }
 
-function StatusBar({ r }: { r: ExecResponse }) {
+function StatusBar({ r, proxy }: { r: ExecResponse; proxy?: string }) {
+  const proxyLabel = formatProxyMeta(proxy)
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-3 py-2 text-sm">
       <span className={cx('mono font-bold', statusClass(r.status))}>
@@ -104,7 +107,10 @@ function StatusBar({ r }: { r: ExecResponse }) {
       </span>
       <span className="mono text-muted">{formatMs(r.timings.total)}</span>
       <span className="mono text-muted">{formatBytes(r.size)}</span>
-      {r.truncated && <span className="text-xs text-orange-400">truncated</span>}
+      {proxyLabel && (
+        <span className="mono rounded-full border border-line bg-panel-2 px-2 py-0.5 text-xs text-muted">{proxyLabel}</span>
+      )}
+      {r.truncated && <span className="text-xs text-warn">truncated</span>}
     </div>
   )
 }
@@ -123,7 +129,7 @@ function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) 
         }
       }}
     >
-      {done ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+      {done ? <Check size={16} className="text-ok" /> : <Copy size={16} />}
     </button>
   )
 }
@@ -219,7 +225,7 @@ function BodyView({ r }: { r: ExecResponse }) {
               </button>
             )}
           </div>
-          {filtered.error && <p className="mt-1 text-xs text-orange-400">{filtered.error}</p>}
+          {filtered.error && <p className="mt-1 text-xs text-warn">{filtered.error}</p>}
         </div>
       )}
       {mode === 'tree' && selected && (
@@ -276,7 +282,7 @@ function HeadersView({ r }: { r: ExecResponse }) {
         <tbody>
           {r.headers.map((h, i) => (
             <tr key={i} className="border-b border-line/60 align-top">
-              <td className="mono w-2/5 py-2 pr-2 pl-3 break-all text-orange-300">{h.name}</td>
+              <td className="mono w-2/5 py-2 pr-2 pl-3 break-all text-syn-key">{h.name}</td>
               <td className="mono py-2 pr-3 break-all">{h.value}</td>
             </tr>
           ))}
@@ -289,7 +295,7 @@ function HeadersView({ r }: { r: ExecResponse }) {
   )
 }
 
-function TimingView({ r }: { r: ExecResponse }) {
+function TimingView({ r, proxy }: { r: ExecResponse; proxy?: string }) {
   const t = r.timings
   const phases = [
     { label: 'DNS lookup', v: t.dns, color: 'bg-sky-500' },
@@ -300,11 +306,13 @@ function TimingView({ r }: { r: ExecResponse }) {
   ]
   const total = Math.max(t.total, 0.001)
   let offset = 0
+  const proxyLabel = formatProxyMeta(proxy)
   const facts: [string, string][] = [
     ['Total', formatMs(t.total)],
     ['Body size', formatBytes(r.size)],
     ['Headers size', formatBytes(r.headersSize)],
     ['Protocol', r.proto],
+    ...(proxyLabel ? ([['Proxy', proxyLabel]] as [string, string][]) : []),
     ...(r.tlsVersion ? ([['TLS', r.tlsVersion]] as [string, string][]) : []),
     ...(r.remoteAddr ? ([['Remote address', r.remoteAddr]] as [string, string][]) : []),
     ['Redirects', String(r.redirects)],
@@ -347,13 +355,13 @@ function VarsView({ result }: { result: ExecuteResult }) {
   const env = envs.find((e) => e.id === result.extractEnvironmentId)
   return (
     <div className="min-h-0 flex-1 overflow-auto p-3">
-      {result.extractError && <p className="mb-3 text-sm text-orange-400">{result.extractError}</p>}
+      {result.extractError && <p className="mb-3 text-sm text-warn">{result.extractError}</p>}
       {env && <p className="mb-3 text-xs text-muted">Saved to environment “{env.name}”.</p>}
       <div className="flex flex-col gap-2">
         {result.extracted.map((x, i) => (
           <div key={i} className="rounded-lg border border-line bg-panel-2 p-3 text-sm">
             <div className="flex items-center gap-2">
-              {x.ok ? <Check size={14} className="text-emerald-400" /> : <X size={14} className="text-red-400" />}
+              {x.ok ? <Check size={14} className="text-ok" /> : <X size={14} className="text-danger" />}
               <span className="mono text-accent">{`{{${x.variable}}}`}</span>
               <span className="mono truncate text-xs text-muted">{x.source === 'status' ? 'status' : x.path}</span>
             </div>

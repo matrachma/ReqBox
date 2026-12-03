@@ -104,7 +104,7 @@ export default function KeyValueEditor({
               onChange={(e) => update(i, { value: e.target.value })}
             />
           </div>
-          <button className="btn-ghost shrink-0 text-muted hover:text-red-400" onClick={() => remove(i)} aria-label="Remove">
+          <button className="btn-ghost shrink-0 text-muted hover:text-danger" onClick={() => remove(i)} aria-label="Remove">
             <Trash2 size={16} />
           </button>
         </div>

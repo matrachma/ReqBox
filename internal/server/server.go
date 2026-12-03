@@ -74,6 +74,14 @@ func (s *Server) routes(static http.Handler) {
 	m.HandleFunc("PUT /api/environments/{id}", s.handleUpdateEnvironment)
 	m.HandleFunc("DELETE /api/environments/{id}", s.handleDeleteEnvironment)
 
+	// proxies
+	m.HandleFunc("GET /api/proxies", s.handleListProxies)
+	m.HandleFunc("POST /api/proxies", s.handleCreateProxy)
+	m.HandleFunc("GET /api/proxies/default", s.handleGetDefaultProxy)
+	m.HandleFunc("PUT /api/proxies/default", s.handleSetDefaultProxy)
+	m.HandleFunc("PUT /api/proxies/{id}", s.handleUpdateProxy)
+	m.HandleFunc("DELETE /api/proxies/{id}", s.handleDeleteProxy)
+
 	// history
 	m.HandleFunc("GET /api/history", s.handleListHistory)
 	m.HandleFunc("DELETE /api/history", s.handleClearHistory)

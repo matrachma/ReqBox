@@ -104,3 +104,67 @@ func TestParseCurlErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCurlWithProxy(t *testing.T) {
+	cases := []struct {
+		name      string
+		cmd       string
+		wantURL   string
+		wantProxy string
+	}{
+		{
+			name:      "short -x flag",
+			cmd:       `curl 'https://api.example.com/v1' -x 'http://127.0.0.1:8080'`,
+			wantURL:   "https://api.example.com/v1",
+			wantProxy: "http://127.0.0.1:8080",
+		},
+		{
+			name:      "attached -x flag",
+			cmd:       `curl -xhttp://127.0.0.1:8080 https://api.example.com/v1`,
+			wantURL:   "https://api.example.com/v1",
+			wantProxy: "http://127.0.0.1:8080",
+		},
+		{
+			name:      "long --proxy flag",
+			cmd:       `curl --proxy https://proxy.local:8443 https://api.example.com/v1`,
+			wantURL:   "https://api.example.com/v1",
+			wantProxy: "https://proxy.local:8443",
+		},
+		{
+			name:      "long --proxy= with -U before URL",
+			cmd:       `curl --proxy=socks5h://127.0.0.1:1080 -U 'alice:secret' https://api.example.com/v1`,
+			wantURL:   "https://api.example.com/v1",
+			wantProxy: "socks5h://127.0.0.1:1080",
+		},
+		{
+			name:      "--proxy-user before URL",
+			cmd:       `curl -x http://127.0.0.1:8080 --proxy-user bob:pw https://api.example.com/v1`,
+			wantURL:   "https://api.example.com/v1",
+			wantProxy: "http://127.0.0.1:8080",
+		},
+		{
+			name:      "no proxy flag",
+			cmd:       `curl https://api.example.com/v1`,
+			wantURL:   "https://api.example.com/v1",
+			wantProxy: "",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, proxyURL, err := ParseCurlWithProxy(c.cmd)
+			if err != nil {
+				t.Fatalf("ParseCurlWithProxy: %v", err)
+			}
+			if s.URL != c.wantURL {
+				t.Errorf("URL = %q, want %q", s.URL, c.wantURL)
+			}
+			if proxyURL != c.wantProxy {
+				t.Errorf("proxyURL = %q, want %q", proxyURL, c.wantProxy)
+			}
+			if s.Options.Proxy != "" {
+				t.Errorf("Options.Proxy = %q, want empty", s.Options.Proxy)
+			}
+		})
+	}
+}

@@ -312,6 +312,99 @@ func (s *Server) handleSetActiveEnvironment(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"activeId": in.ID})
 }
 
+// --- proxies ---
+
+type proxyInput struct {
+	Name     string  `json:"name"`
+	URL      string  `json:"url"`
+	Username string  `json:"username"`
+	Password *string `json:"password"`
+}
+
+func (s *Server) handleListProxies(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.ListProxies(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleCreateProxy(w http.ResponseWriter, r *http.Request) {
+	var in proxyInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	p, err := s.store.CreateProxy(r.Context(), store.ProxyInput{
+		Name:     in.Name,
+		URL:      in.URL,
+		Username: in.Username,
+		Password: in.Password,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) handleUpdateProxy(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var in proxyInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	p, err := s.store.UpdateProxy(r.Context(), id, store.ProxyInput{
+		Name:     in.Name,
+		URL:      in.URL,
+		Username: in.Username,
+		Password: in.Password,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleDeleteProxy(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.DeleteProxy(r.Context(), id); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleGetDefaultProxy(w http.ResponseWriter, r *http.Request) {
+	id, err := s.store.DefaultProxyID(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
+func (s *Server) handleSetDefaultProxy(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID *int64 `json:"id"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.store.SetDefaultProxy(r.Context(), in.ID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": in.ID})
+}
+
 // --- history ---
 
 func (s *Server) handleListHistory(w http.ResponseWriter, r *http.Request) {
@@ -366,6 +459,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(m, "active_environment_id")
+	delete(m, "default_proxy_id")
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -376,7 +470,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range in {
 		k = strings.TrimSpace(k)
-		if k == "" || strings.HasPrefix(k, "_") || k == "active_environment_id" || len(k) > 100 || len(v) > 64<<10 {
+		if k == "" || strings.HasPrefix(k, "_") || k == "active_environment_id" || k == "default_proxy_id" || len(k) > 100 || len(v) > 64<<10 {
 			writeError(w, http.StatusBadRequest, "invalid setting key: "+k)
 			return
 		}

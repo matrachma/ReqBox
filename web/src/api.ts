@@ -5,6 +5,8 @@ import type {
   HistoryEntry,
   HistorySummary,
   ImportResult,
+  Proxy,
+  ProxyInput,
   RequestSpec,
   SavedRequest,
   Variable,
@@ -91,6 +93,13 @@ export const api = {
     put<Environment>(`/api/environments/${id}`, { name, variables }),
   deleteEnvironment: (id: number) => del(`/api/environments/${id}`),
   setActiveEnvironment: (id: number | null) => put('/api/environments/active', { id }),
+
+  proxies: () => get<Proxy[]>('/api/proxies'),
+  createProxy: (p: ProxyInput) => post<Proxy>('/api/proxies', p),
+  updateProxy: (id: number, p: ProxyInput) => put<Proxy>(`/api/proxies/${id}`, p),
+  deleteProxy: (id: number) => del(`/api/proxies/${id}`),
+  defaultProxy: () => get<{ id: number | null }>('/api/proxies/default'),
+  setDefaultProxy: (id: number | null) => put<{ id: number | null }>('/api/proxies/default', { id }),
 
   history: () => get<HistorySummary[]>('/api/history'),
   historyEntry: (id: number) => get<HistoryEntry>(`/api/history/${id}`),

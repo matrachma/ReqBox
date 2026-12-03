@@ -43,6 +43,7 @@ export interface Options {
   timeoutMs: number
   followRedirects: boolean
   verifySSL: boolean
+  proxy: string
 }
 
 export interface Extraction {
@@ -107,6 +108,7 @@ export interface ExtractResult {
 export interface ExecuteResult {
   response: ExecResponse | null
   error?: string
+  proxy?: string
   resolvedUrl: string
   unresolved: string[]
   extracted: ExtractResult[]
@@ -174,6 +176,7 @@ export interface HistorySummary {
   durationMs: number
   size: number
   error: string
+  proxy?: string
   createdAt: string
 }
 
@@ -186,5 +189,22 @@ export interface ImportResult {
   kind: string
   collections: { id: number; name: string; requests?: number }[]
   environments: { id: number; name: string }[]
+  proxies?: { id: number; name: string }[]
   request?: RequestSpec
+}
+
+export interface Proxy {
+  id: number
+  name: string
+  url: string
+  username: string
+  hasPassword: boolean
+  createdAt?: string
+}
+
+export interface ProxyInput {
+  name: string
+  url: string
+  username: string
+  password?: string
 }

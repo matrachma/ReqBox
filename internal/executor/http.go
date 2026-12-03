@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -322,9 +323,46 @@ func (e *HTTPExecutor) Execute(ctx context.Context, r *Request) (*Response, erro
 	}
 
 	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Resolver: e.Resolver}
+	dialContext := dialer.DialContext
+
+	var proxyFunc func(*http.Request) (*url.URL, error)
+	var usedHTTPProxy atomic.Bool
+	switch r.ProxyMode {
+	case ProxyDirect:
+		proxyFunc = nil
+	case ProxyURL:
+		if r.ProxyURL == nil {
+			return nil, errors.New("proxy URL is required")
+		}
+		if isSOCKS5Scheme(r.ProxyURL.Scheme) {
+			remoteDNS := strings.EqualFold(r.ProxyURL.Scheme, "socks5h")
+			sd, err := newSOCKS5Dialer(r.ProxyURL, remoteDNS, dialer, e.Resolver)
+			if err != nil {
+				return nil, err
+			}
+			// Keep Transport.Proxy nil so net/http preserves req.Host and TLS ServerName
+			// while dialing all connections through the SOCKS5 tunnel.
+			proxyFunc = nil
+			dialContext = sd.DialContext
+		} else {
+			proxyFunc = http.ProxyURL(r.ProxyURL)
+			usedHTTPProxy.Store(true)
+		}
+	case "", ProxyEnv:
+		proxyFunc = func(pr *http.Request) (*url.URL, error) {
+			u, pErr := ProxyFromEnv(pr)
+			if pErr == nil && u != nil {
+				usedHTTPProxy.Store(true)
+			}
+			return u, pErr
+		}
+	default:
+		return nil, fmt.Errorf("unsupported proxy mode: %s", r.ProxyMode)
+	}
+
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           dialer.DialContext,
+		Proxy:                 proxyFunc,
+		DialContext:           dialContext,
 		TLSClientConfig:       &tls.Config{InsecureSkipVerify: !spec.Options.VerifySSL}, //nolint:gosec // user-controlled toggle
 		ForceAttemptHTTP2:     true,
 		DisableKeepAlives:     true, // fresh connection per request => honest timing breakdown
@@ -353,6 +391,10 @@ func (e *HTTPExecutor) Execute(ctx context.Context, r *Request) (*Response, erro
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, friendlyError(err, timeout)
+	}
+	if usedHTTPProxy.Load() && resp.StatusCode == http.StatusProxyAuthRequired {
+		resp.Body.Close()
+		return nil, errors.New("proxy authentication failed (407 Proxy Authentication Required)")
 	}
 	defer resp.Body.Close()
 
