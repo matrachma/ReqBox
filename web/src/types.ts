@@ -189,6 +189,7 @@ export interface ImportResult {
   kind: string
   collections: { id: number; name: string; requests?: number }[]
   environments: { id: number; name: string }[]
+  proxies?: { id: number; name: string }[]
   request?: RequestSpec
 }
 
