@@ -11,6 +11,97 @@
   --color-fg: #e6e8ee;
   --color-accent: #f97316;
   --color-accent-2: #fb923c;
+  --color-on-accent: #000000;
+  --color-hover: rgb(255 255 255 / 0.05);
+  --color-hover-subtle: rgb(255 255 255 / 0.03);
+  --color-tab-active: rgb(255 255 255 / 0.1);
+  --color-track: #3f3f46;
+  --color-control-border: #52525b;
+  --color-empty-icon: #52525b;
+  --color-backdrop: rgb(0 0 0 / 0.6);
+  --color-knob: #ffffff;
+  --color-danger: #f87171;
+  --color-danger-btn: rgb(239 68 68 / 0.9);
+  --color-danger-btn-hover: #ef4444;
+  --color-warn: #fb923c;
+  --color-ok: #34d399;
+  --color-info: #38bdf8;
+  --color-method-post: #fbbf24;
+  --color-method-patch: #a78bfa;
+  --color-method-head: #2dd4bf;
+  --color-method-options: #f472b6;
+  --color-method-other: #d4d4d8;
+  --color-syn-null: #71717a;
+  --color-syn-str: #6ee7b7;
+  --color-syn-num: #7dd3fc;
+  --color-syn-bool: #c4b5fd;
+  --color-syn-key: #fdba74;
+  --color-err-bg: rgb(69 10 10 / 0.3);
+  --color-err-toast-bg: rgb(69 10 10 / 0.9);
+  --color-err-border: rgb(239 68 68 / 0.35);
+  --color-err-title: #fca5a5;
+  --color-err-fg: #fee2e2;
+  --color-ok-toast-bg: rgb(2 44 34 / 0.9);
+  --color-ok-border: rgb(16 185 129 / 0.4);
+  --color-ok-fg: #d1fae5;
+  --color-warn-bg: rgb(67 20 7 / 0.3);
+  --color-warn-border: rgb(249 115 22 / 0.3);
+  --color-warn-fg: #fed7aa;
+  --color-selection: rgb(249 115 22 / 0.35);
+  --color-scrollbar: #2c3341;
+  --color-cm-var-fg: #fb923c;
+  --color-cm-var-bg: rgb(249 115 22 / 0.12);
+}
+
+:root[data-theme='light'] {
+  --color-bg: #f8fafc;
+  --color-panel: #ffffff;
+  --color-panel-2: #f1f5f9;
+  --color-line: #d0d7e2;
+  --color-muted: #525e70;
+  --color-fg: #0f172a;
+  --color-accent: #ea580c;
+  --color-accent-2: #c2410c;
+  --color-on-accent: #ffffff;
+  --color-hover: rgb(15 23 42 / 0.05);
+  --color-hover-subtle: rgb(15 23 42 / 0.03);
+  --color-tab-active: rgb(15 23 42 / 0.08);
+  --color-track: #cbd5e1;
+  --color-control-border: #94a3b8;
+  --color-empty-icon: #94a3b8;
+  --color-backdrop: rgb(15 23 42 / 0.4);
+  --color-knob: #ffffff;
+  --color-danger: #dc2626;
+  --color-danger-btn: #dc2626;
+  --color-danger-btn-hover: #b91c1c;
+  --color-warn: #c2410c;
+  --color-ok: #059669;
+  --color-info: #0284c7;
+  --color-method-post: #b45309;
+  --color-method-patch: #7c3aed;
+  --color-method-head: #0f766e;
+  --color-method-options: #db2777;
+  --color-method-other: #334155;
+  --color-syn-null: #64748b;
+  --color-syn-str: #047857;
+  --color-syn-num: #0369a1;
+  --color-syn-bool: #6d28d9;
+  --color-syn-key: #c2410c;
+  --color-err-bg: #fef2f2;
+  --color-err-toast-bg: rgb(254 242 242 / 0.96);
+  --color-err-border: #fca5a5;
+  --color-err-title: #b91c1c;
+  --color-err-fg: #7f1d1d;
+  --color-ok-toast-bg: rgb(236 253 245 / 0.96);
+  --color-ok-border: #6ee7b7;
+  --color-ok-fg: #064e3b;
+  --color-warn-bg: #fff7ed;
+  --color-warn-border: #fdba74;
+  --color-warn-fg: #9a3412;
+  --color-selection: rgb(234 88 12 / 0.22);
+  --color-scrollbar: #cbd5e1;
+  --color-cm-var-fg: #c2410c;
+  --color-cm-var-bg: rgb(234 88 12 / 0.12);
 }
 
 @layer base {
@@ -45,11 +136,11 @@
     }
   }
   ::selection {
-    background: rgb(249 115 22 / 0.35);
+    background: var(--color-selection);
   }
   * {
     scrollbar-width: thin;
-    scrollbar-color: #2c3341 transparent;
+    scrollbar-color: var(--color-scrollbar) transparent;
   }
 }
 
@@ -66,19 +157,19 @@
 }
 
 @utility btn-primary {
-  @apply btn bg-accent text-black hover:bg-accent-2;
+  @apply btn bg-accent text-on-accent hover:bg-accent-2;
 }
 
 @utility btn-ghost {
-  @apply btn text-fg/90 hover:bg-white/5;
+  @apply btn text-fg/90 hover:bg-hover;
 }
 
 @utility btn-outline {
-  @apply btn border border-line bg-panel-2 hover:bg-white/5;
+  @apply btn border border-line bg-panel-2 hover:bg-hover;
 }
 
 @utility btn-danger {
-  @apply btn bg-red-500/90 text-white hover:bg-red-500;
+  @apply btn bg-danger-btn text-white hover:bg-danger-btn-hover;
 }
 
 @utility chip {
@@ -117,7 +208,7 @@
   overflow: auto;
 }
 .cm-var {
-  color: #fb923c;
-  background: rgb(249 115 22 / 0.12);
+  color: var(--color-cm-var-fg);
+  background: var(--color-cm-var-bg);
   border-radius: 3px;
 }

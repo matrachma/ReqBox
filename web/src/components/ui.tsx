@@ -36,12 +36,12 @@ export function Toggle({
         onClick={() => onChange(!checked)}
         className={cx(
           'relative h-6 w-10 shrink-0 rounded-full transition-colors',
-          checked ? 'bg-accent' : 'bg-zinc-700',
+          checked ? 'bg-accent' : 'bg-track',
         )}
       >
         <span
           className={cx(
-            'absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform',
+            'absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-knob shadow-xs transition-transform',
             checked && 'translate-x-4',
           )}
         />
@@ -63,7 +63,7 @@ export function Checkbox({ checked, onChange, title }: { checked: boolean; onCha
       <span
         className={cx(
           'flex h-5 w-5 items-center justify-center rounded border text-[11px] font-bold',
-          checked ? 'border-accent bg-accent text-black' : 'border-zinc-600',
+          checked ? 'border-accent bg-accent text-on-accent' : 'border-control-border',
         )}
       >
         {checked ? '✓' : ''}
@@ -94,7 +94,7 @@ export function Tabs<T extends string>({
           onClick={() => onChange(t.id)}
           className={cx(
             'chip gap-1.5',
-            value === t.id ? 'bg-white/10 text-fg' : 'text-muted hover:text-fg',
+            value === t.id ? 'bg-tab-active text-fg' : 'text-muted hover:text-fg',
           )}
         >
           {t.label}
@@ -132,7 +132,7 @@ export function Sheet({
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
+      <div className="absolute inset-0 bg-backdrop" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
@@ -157,7 +157,7 @@ export function Sheet({
 export function Empty({ icon, title, hint, action }: { icon?: ReactNode; title: string; hint?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center text-muted">
-      {icon && <div className="text-zinc-600">{icon}</div>}
+      {icon && <div className="text-empty-icon">{icon}</div>}
       <div className="text-sm font-medium text-fg/80">{title}</div>
       {hint && <div className="max-w-xs text-xs">{hint}</div>}
       {action}
@@ -176,8 +176,8 @@ export function Toasts() {
           onClick={() => dismiss(t.id)}
           className={cx(
             'pointer-events-auto max-w-md rounded-lg border px-4 py-2.5 text-left text-sm shadow-lg backdrop-blur',
-            t.kind === 'error' && 'border-red-500/40 bg-red-950/90 text-red-100',
-            t.kind === 'success' && 'border-emerald-500/40 bg-emerald-950/90 text-emerald-100',
+            t.kind === 'error' && 'border-err-border bg-err-toast-bg text-err-fg',
+            t.kind === 'success' && 'border-ok-border bg-ok-toast-bg text-ok-fg',
             t.kind === 'info' && 'border-line bg-panel-2/95',
           )}
         >
@@ -268,7 +268,7 @@ export function Dialogs() {
           {actions?.actions.map((a) => (
             <button
               key={a.label}
-              className={cx('btn-ghost justify-start text-base', a.danger && 'text-red-400')}
+              className={cx('btn-ghost justify-start text-base', a.danger && 'text-danger')}
               onClick={() => {
                 closeActions()
                 a.onSelect()

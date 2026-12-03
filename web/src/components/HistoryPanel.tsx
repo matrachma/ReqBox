@@ -95,7 +95,7 @@ export default function HistoryPanel() {
                   <span className="min-w-0 flex-1">
                     <span className="mono block truncate text-[13px]">{h.url.replace(/^https?:\/\//, '')}</span>
                     <span className="flex gap-3 text-xs text-muted">
-                      <span className={cx('mono font-semibold', h.error ? 'text-red-400' : statusClass(h.status))}>
+                      <span className={cx('mono font-semibold', h.error ? 'text-danger' : statusClass(h.status))}>
                         {h.error ? 'ERR' : h.status}
                       </span>
                       <span className="mono">{formatMs(h.durationMs)}</span>

@@ -154,7 +154,7 @@ export function ExportDialog() {
           </button>
         </div>
         {err ? (
-          <p className="text-sm text-red-400">{err}</p>
+          <p className="text-sm text-danger">{err}</p>
         ) : (
           <Code value={code} readOnly wrap={false} className="h-[50dvh] overflow-hidden rounded-lg border border-line" />
         )}
@@ -273,7 +273,7 @@ export function ImportDialog() {
           spellCheck={false}
           onChange={(e) => setContent(e.target.value)}
         />
-        {err && <p className="text-sm text-red-400">{err}</p>}
+        {err && <p className="text-sm text-danger">{err}</p>}
       </div>
     </Sheet>
   )

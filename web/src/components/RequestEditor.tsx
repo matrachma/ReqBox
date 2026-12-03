@@ -296,7 +296,7 @@ function MultipartEditor({ fields, onChange }: { fields: MultipartField[]; onCha
               </label>
             )}
           </div>
-          <button className="btn-ghost text-muted hover:text-red-400" onClick={() => onChange(fields.filter((_, j) => j !== i))} aria-label="Remove">
+          <button className="btn-ghost text-muted hover:text-danger" onClick={() => onChange(fields.filter((_, j) => j !== i))} aria-label="Remove">
             <Trash2 size={16} />
           </button>
         </div>
@@ -350,7 +350,7 @@ function ExtractTab() {
               />
             </div>
           </div>
-          <button className="btn-ghost text-muted hover:text-red-400" onClick={() => set(rules.filter((_, j) => j !== i))} aria-label="Remove rule">
+          <button className="btn-ghost text-muted hover:text-danger" onClick={() => set(rules.filter((_, j) => j !== i))} aria-label="Remove rule">
             <Trash2 size={16} />
           </button>
         </div>
@@ -382,7 +382,7 @@ function SettingsTab() {
       </div>
       <Toggle checked={o.followRedirects} onChange={(followRedirects) => set({ followRedirects })} label="Follow redirects (max 10)" />
       <Toggle checked={o.verifySSL} onChange={(verifySSL) => set({ verifySSL })} label="Verify SSL certificates" />
-      {!o.verifySSL && <p className="text-xs text-orange-400">TLS certificate errors will be ignored for this request.</p>}
+      {!o.verifySSL && <p className="text-xs text-warn">TLS certificate errors will be ignored for this request.</p>}
     </div>
   )
 }

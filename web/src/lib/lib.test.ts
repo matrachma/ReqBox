@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { compile, pathFromKeys, query } from './jsonpath'
 import { parseQuery, setQuery } from './url'
 import { normalizeSpec, syncParamsFromUrl } from './spec'
 import { bodyKind, prettyMarkup } from './format'
+import { applyTheme, parseTheme, resolveTheme, THEME_COLORS } from './theme'
 
 const doc = {
   access_token: 'abc',
@@ -89,5 +90,71 @@ describe('format', () => {
   })
   it('pretty prints markup', () => {
     expect(prettyMarkup('<a><b>1</b><c/></a>')).toBe('<a>\n  <b>1</b>\n  <c/>\n</a>')
+  })
+})
+
+describe('theme', () => {
+  it('parses stored theme with fallback to system', () => {
+    expect(parseTheme('dark')).toBe('dark')
+    expect(parseTheme('light')).toBe('light')
+    expect(parseTheme('system')).toBe('system')
+    expect(parseTheme(null)).toBe('system')
+    expect(parseTheme(undefined)).toBe('system')
+    expect(parseTheme('')).toBe('system')
+    expect(parseTheme('invalid')).toBe('system')
+  })
+
+  it('resolves preference with system scheme', () => {
+    expect(resolveTheme('dark', false)).toBe('dark')
+    expect(resolveTheme('dark', true)).toBe('dark')
+    expect(resolveTheme('light', false)).toBe('light')
+    expect(resolveTheme('light', true)).toBe('light')
+    expect(resolveTheme('system', true)).toBe('dark')
+    expect(resolveTheme('system', false)).toBe('light')
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('applies data-theme, colorScheme, and meta theme-color on document', () => {
+    const makeDoc = () => {
+      const rootAttrs = new Map<string, string>()
+      const themeMetaAttrs = new Map<string, string>()
+      const schemeMetaAttrs = new Map<string, string>()
+      const style = { colorScheme: '' }
+      return {
+        rootAttrs,
+        themeMetaAttrs,
+        schemeMetaAttrs,
+        style,
+        doc: {
+          documentElement: {
+            style,
+            setAttribute: (k: string, v: string) => rootAttrs.set(k, v),
+          },
+          querySelector: (sel: string) => {
+            if (sel === 'meta[name="theme-color"]') return { setAttribute: (k: string, v: string) => themeMetaAttrs.set(k, v) }
+            if (sel === 'meta[name="color-scheme"]') return { setAttribute: (k: string, v: string) => schemeMetaAttrs.set(k, v) }
+            return null
+          },
+        },
+      }
+    }
+
+    const light = makeDoc()
+    expect(applyTheme('light', light.doc)).toBe('light')
+    expect(light.rootAttrs.get('data-theme')).toBe('light')
+    expect(light.style.colorScheme).toBe('light')
+    expect(light.themeMetaAttrs.get('content')).toBe(THEME_COLORS.light)
+    expect(light.schemeMetaAttrs.get('content')).toBe('light')
+
+    const dark = makeDoc()
+    vi.stubGlobal('document', dark.doc)
+    expect(applyTheme('dark')).toBe('dark')
+    expect(dark.rootAttrs.get('data-theme')).toBe('dark')
+    expect(dark.style.colorScheme).toBe('dark')
+    expect(dark.themeMetaAttrs.get('content')).toBe(THEME_COLORS.dark)
+    expect(dark.schemeMetaAttrs.get('content')).toBe('dark')
   })
 })

@@ -7,6 +7,7 @@ import { json } from '@codemirror/lang-json'
 import { xml } from '@codemirror/lang-xml'
 import { html } from '@codemirror/lang-html'
 import { oneDark } from '@codemirror/theme-one-dark'
+import { type ResolvedTheme, useTheme } from '../lib/theme'
 
 export type EditorLanguage = 'json' | 'xml' | 'html' | 'text'
 
@@ -47,6 +48,19 @@ const theme = EditorView.theme({
   '.cm-content': { padding: '8px 0' },
 })
 
+const lightEditorTheme = EditorView.theme({
+  '&': { color: 'var(--color-fg)' },
+  '.cm-gutters': { color: 'var(--color-muted)' },
+  '.cm-content': { caretColor: 'var(--color-accent)' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--color-accent)' },
+  '.cm-activeLine': { backgroundColor: 'var(--color-hover-subtle)' },
+  '.cm-activeLineGutter': { backgroundColor: 'var(--color-hover)' },
+})
+
+function editorThemeExt(resolved: ResolvedTheme): Extension {
+  return resolved === 'dark' ? oneDark : lightEditorTheme
+}
+
 export default function CodeEditor({
   value,
   onChange,
@@ -64,10 +78,12 @@ export default function CodeEditor({
   className?: string
   placeholder?: string
 }) {
+  const { resolved } = useTheme()
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
+  const themeComp = useRef(new Compartment())
   const langComp = useRef(new Compartment())
   const wrapComp = useRef(new Compartment())
   const roComp = useRef(new Compartment())
@@ -80,7 +96,7 @@ export default function CodeEditor({
         extensions: [
           basicSetup,
           keymap.of([indentWithTab]),
-          oneDark,
+          themeComp.current.of(editorThemeExt(resolved)),
           theme,
           varHighlighter,
           langComp.current.of(langExt(language)),
@@ -105,6 +121,9 @@ export default function CodeEditor({
     }
   }, [value])
 
+  useEffect(() => {
+    view.current?.dispatch({ effects: themeComp.current.reconfigure(editorThemeExt(resolved)) })
+  }, [resolved])
   useEffect(() => {
     view.current?.dispatch({ effects: langComp.current.reconfigure(langExt(language)) })
   }, [language])

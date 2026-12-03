@@ -71,25 +71,25 @@ export function prettyBody(kind: BodyKind, body: string): string {
 }
 
 export function statusClass(status: number): string {
-  if (status >= 500) return 'text-red-400'
-  if (status >= 400) return 'text-orange-400'
-  if (status >= 300) return 'text-sky-400'
-  if (status >= 200) return 'text-emerald-400'
-  return 'text-zinc-400'
+  if (status >= 500) return 'text-danger'
+  if (status >= 400) return 'text-warn'
+  if (status >= 300) return 'text-info'
+  if (status >= 200) return 'text-ok'
+  return 'text-muted'
 }
 
 export const METHOD_COLORS: Record<string, string> = {
-  GET: 'text-emerald-400',
-  POST: 'text-amber-400',
-  PUT: 'text-sky-400',
-  PATCH: 'text-violet-400',
-  DELETE: 'text-red-400',
-  HEAD: 'text-teal-400',
-  OPTIONS: 'text-pink-400',
+  GET: 'text-ok',
+  POST: 'text-method-post',
+  PUT: 'text-info',
+  PATCH: 'text-method-patch',
+  DELETE: 'text-danger',
+  HEAD: 'text-method-head',
+  OPTIONS: 'text-method-options',
 }
 
 export function methodColor(m: string): string {
-  return METHOD_COLORS[m.toUpperCase()] ?? 'text-zinc-300'
+  return METHOD_COLORS[m.toUpperCase()] ?? 'text-method-other'
 }
 
 export async function copyText(text: string): Promise<boolean> {

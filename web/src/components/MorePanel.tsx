@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { DatabaseBackup, Download, Info, Lock, Smartphone, Upload } from 'lucide-react'
+import { DatabaseBackup, Download, Info, Lock, Monitor, Moon, Smartphone, Sun, Upload } from 'lucide-react'
 import { api } from '../api'
+import { useTheme } from '../lib/theme'
 import { useApp } from '../store'
-import { Toggle } from './ui'
+import { cx, Toggle } from './ui'
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
@@ -18,6 +19,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 export default function MorePanel() {
   const setDialog = useApp((s) => s.setDialog)
   const pinEnabled = useApp((s) => s.pinEnabled)
+  const { preference, setPreference } = useTheme()
   const [secrets, setSecrets] = useState(false)
   const [version, setVersion] = useState('')
   const [canInstall, setCanInstall] = useState(!!deferredInstall)
@@ -48,7 +50,34 @@ export default function MorePanel() {
 
       <section className="mb-6">
         <h3 className="label mb-2">App</h3>
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3">
+          <div>
+            <span className="mb-1.5 block text-xs text-muted">Theme</span>
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-line bg-panel-2 p-1" role="radiogroup" aria-label="Theme">
+              {(
+                [
+                  { id: 'dark', label: 'Dark', icon: <Moon size={14} /> },
+                  { id: 'light', label: 'Light', icon: <Sun size={14} /> },
+                  { id: 'system', label: 'System', icon: <Monitor size={14} /> },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={preference === opt.id}
+                  onClick={() => setPreference(opt.id)}
+                  className={cx(
+                    'flex min-h-9 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors',
+                    preference === opt.id ? 'bg-accent text-on-accent' : 'text-muted hover:text-fg',
+                  )}
+                >
+                  {opt.icon}
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
           {!standalone && canInstall && (
             <button
               className="btn-outline justify-start"
