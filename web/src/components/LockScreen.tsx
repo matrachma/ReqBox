@@ -55,7 +55,7 @@ export default function LockScreen() {
           onChange={(e) => setPin(e.target.value)}
         />
       </form>
-      {err && <p className="text-sm text-red-400">{err}</p>}
+      {err && <p className="text-sm text-danger">{err}</p>}
       <div className="grid w-full max-w-xs grid-cols-3 gap-3">
         {keys.map((k) => (
           <button key={k} className="btn-outline h-14 text-xl" onClick={() => press(k)}>
