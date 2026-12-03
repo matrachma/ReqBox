@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -55,7 +54,7 @@ func (s *Server) handleImportCurl(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	spec, ok := s.importCurlResponse(w, r.Context(), in.Content)
+	spec, ok := s.parseCurlWithSavedProxy(w, r.Context(), in.Content)
 	if !ok {
 		return
 	}
@@ -100,7 +99,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 
 	switch kind {
 	case importers.KindCurl:
-		spec, ok := s.importCurlResponse(w, ctx, in.Content)
+		spec, ok := s.parseCurlWithSavedProxy(w, ctx, in.Content)
 		if !ok {
 			return
 		}
@@ -221,7 +220,7 @@ func (s *Server) handleExportCode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"format": in.Format, "code": code})
 }
 
-func (s *Server) importCurlResponse(w http.ResponseWriter, ctx context.Context, content string) (model.RequestSpec, bool) {
+func (s *Server) parseCurlWithSavedProxy(w http.ResponseWriter, ctx context.Context, content string) (model.RequestSpec, bool) {
 	spec, proxyURL, err := importers.ParseCurlWithProxy(content)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "cURL: "+err.Error())
@@ -270,29 +269,8 @@ func (s *Server) matchSavedProxy(ctx context.Context, rawURL string) (string, er
 }
 
 func (s *Server) resolveExportProxy(ctx context.Context, choice string) (*exporters.Proxy, error) {
-	choice = strings.TrimSpace(choice)
-	if choice == "direct" {
-		return nil, nil
-	}
-	var id int64
-	if choice == "" {
-		defID, err := s.store.DefaultProxyID(ctx)
-		if err != nil || defID == nil {
-			return nil, err
-		}
-		id = *defID
-	} else {
-		parsed, err := strconv.ParseInt(choice, 10, 64)
-		if err != nil || parsed <= 0 {
-			return nil, nil
-		}
-		id = parsed
-	}
-	p, err := s.store.GetProxy(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
+	p, _, err := s.lookupEffectiveSavedProxy(ctx, choice)
+	if err != nil || p == nil {
 		return nil, err
 	}
 	return &exporters.Proxy{URL: p.URL, Username: p.Username, Password: p.Password}, nil

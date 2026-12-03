@@ -9,11 +9,13 @@ import { cx } from './ui'
 export default function UrlBar({ compact }: { compact?: boolean }) {
   const spec = useApp((s) => s.draft.spec)
   const proxies = useApp((s) => s.proxies)
+  const proxiesLoaded = useApp((s) => s.proxiesLoaded)
+  const defaultProxyId = useApp((s) => s.defaultProxyId)
   const updateSpec = useApp((s) => s.updateSpec)
   const send = useApp((s) => s.send)
   const cancel = useApp((s) => s.cancel)
   const sending = useApp((s) => s.sending)
-  const proxyInfo = describeRequestProxy(spec.options.proxy, proxies)
+  const proxyInfo = describeRequestProxy(spec.options.proxy, proxies, defaultProxyId, proxiesLoaded)
 
   return (
     <div className="flex flex-col">
