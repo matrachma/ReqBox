@@ -14,9 +14,23 @@ import (
 	"github.com/matrachma/reqbox/internal/model"
 )
 
+// ProxyMode controls how an executor routes outbound traffic.
+type ProxyMode string
+
+const (
+	// ProxyEnv uses process environment variables (HTTP_PROXY/HTTPS_PROXY/NO_PROXY).
+	ProxyEnv ProxyMode = "env"
+	// ProxyDirect bypasses any proxy, including environment variables.
+	ProxyDirect ProxyMode = "direct"
+	// ProxyURL routes through Request.ProxyURL.
+	ProxyURL ProxyMode = "url"
+)
+
 // Request is a fully resolved request (variables already interpolated).
 type Request struct {
-	Spec model.RequestSpec
+	Spec      model.RequestSpec
+	ProxyMode ProxyMode
+	ProxyURL  *url.URL // used when ProxyMode == ProxyURL; credentials applied internally
 }
 
 // Header is a single response header line (order and duplicates preserved).

@@ -1,4 +1,4 @@
-import type { KV, RequestSpec } from '../types'
+import type { KV, Proxy, RequestSpec } from '../types'
 import { parseQuery } from './url'
 
 export function newSpec(): RequestSpec {
@@ -9,7 +9,7 @@ export function newSpec(): RequestSpec {
     headers: [],
     auth: { type: 'none' },
     body: { mode: 'none' },
-    options: { timeoutMs: 30000, followRedirects: true, verifySSL: true },
+    options: { timeoutMs: 30000, followRedirects: true, verifySSL: true, proxy: '' },
     extractions: [],
   }
 }
@@ -26,11 +26,36 @@ export function normalizeSpec(s: Partial<RequestSpec> | null | undefined): Reque
     headers: s?.headers ?? [],
     auth: { ...d.auth, ...s?.auth },
     body: { ...d.body, ...s?.body },
-    options: { ...d.options, ...s?.options },
+    options: {
+      ...d.options,
+      ...s?.options,
+      proxy: typeof s?.options?.proxy === 'string' ? s.options.proxy : '',
+    },
     extractions: s?.extractions ?? [],
   }
   spec.params = syncParamsFromUrl(spec.url, spec.params)
   return spec
+}
+
+/** Format the effective proxy label returned by execute/history for display. */
+export function formatProxyMeta(proxy?: string): string {
+  if (!proxy) return ''
+  if (proxy === 'direct' || proxy === 'env') return proxy
+  return `via ${proxy}`
+}
+
+export type RequestProxyInfo = {
+  kind: 'inherit' | 'direct' | 'proxy' | 'missing'
+  label: string
+}
+
+/** Resolve the per-request proxy option into a UI display descriptor. */
+export function describeRequestProxy(proxyOption: string, proxies: Pick<Proxy, 'id' | 'name'>[]): RequestProxyInfo {
+  if (!proxyOption) return { kind: 'inherit', label: 'Inherit' }
+  if (proxyOption === 'direct') return { kind: 'direct', label: 'Direct' }
+  const found = proxies.find((p) => String(p.id) === proxyOption)
+  if (found) return { kind: 'proxy', label: found.name }
+  return { kind: 'missing', label: `Missing (#${proxyOption})` }
 }
 
 /** Enabled params come from the URL; disabled ones are kept from the old list. */

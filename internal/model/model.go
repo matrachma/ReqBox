@@ -91,9 +91,10 @@ type Body struct {
 
 // Options are per-request execution settings.
 type Options struct {
-	TimeoutMs       int  `json:"timeoutMs"`
-	FollowRedirects bool `json:"followRedirects"`
-	VerifySSL       bool `json:"verifySSL"`
+	TimeoutMs       int    `json:"timeoutMs"`
+	FollowRedirects bool   `json:"followRedirects"`
+	VerifySSL       bool   `json:"verifySSL"`
+	Proxy           string `json:"proxy,omitempty"` // "" = inherit, "direct" = direct, else saved proxy id
 }
 
 // Extraction copies a value from a response into an environment variable.
@@ -183,6 +184,7 @@ func (r *RequestSpec) Normalize() {
 	if r.Options.TimeoutMs <= 0 {
 		r.Options.TimeoutMs = 30000
 	}
+	r.Options.Proxy = strings.TrimSpace(r.Options.Proxy)
 }
 
 // HeaderValue returns the first enabled header value matching name
