@@ -1,8 +1,43 @@
-import { useEffect, useState } from 'react'
-import { DatabaseBackup, Download, Info, Lock, Smartphone, Upload } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { DatabaseBackup, Download, Info, Lock, Monitor, Moon, Smartphone, Sun, Upload } from 'lucide-react'
 import { api } from '../api'
+import { loadThemePref, setThemePref, type ThemePref } from '../lib/theme'
 import { useApp } from '../store'
-import { Toggle } from './ui'
+import { ProxiesSection } from './ProxiesPanel'
+import { cx, Toggle } from './ui'
+
+const THEME_OPTIONS: { id: ThemePref; label: string; icon: ReactNode }[] = [
+  { id: 'dark', label: 'Dark', icon: <Moon size={16} /> },
+  { id: 'light', label: 'Light', icon: <Sun size={16} /> },
+  { id: 'system', label: 'System', icon: <Monitor size={16} /> },
+]
+
+/** Dark / Light / System segmented control. The choice is stored per device. */
+function ThemeToggle() {
+  const [pref, setPref] = useState<ThemePref>(loadThemePref)
+  return (
+    <div role="radiogroup" aria-label="Theme" className="grid grid-cols-3 gap-1 rounded-lg border border-line bg-panel-2 p-1">
+      {THEME_OPTIONS.map((o) => (
+        <button
+          key={o.id}
+          role="radio"
+          aria-checked={pref === o.id}
+          onClick={() => {
+            setThemePref(o.id)
+            setPref(o.id)
+          }}
+          className={cx(
+            'flex min-h-10 items-center justify-center gap-1.5 rounded-md text-sm transition-colors',
+            pref === o.id ? 'bg-panel font-medium text-fg shadow-sm' : 'text-muted hover:text-fg',
+          )}
+        >
+          {o.icon}
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
@@ -46,9 +81,12 @@ export default function MorePanel() {
         </div>
       </section>
 
+      <ProxiesSection />
+
       <section className="mb-6">
         <h3 className="label mb-2">App</h3>
         <div className="flex flex-col gap-2">
+          <ThemeToggle />
           {!standalone && canInstall && (
             <button
               className="btn-outline justify-start"

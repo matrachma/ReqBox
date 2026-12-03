@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -33,6 +35,7 @@ type executeOutput struct {
 	ExtractTarget *int64             `json:"extractEnvironmentId,omitempty"`
 	ExtractError  string             `json:"extractError,omitempty"`
 	HistoryID     int64              `json:"historyId,omitempty"`
+	Proxy         string             `json:"proxy"` // proxy used: a proxy name, "direct" or "env"
 }
 
 // envFor returns the requested (or active) environment, or nil.
@@ -76,7 +79,33 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
-	resp, execErr := s.executors.Execute(ctx, &executor.Request{Spec: resolved})
+	var resp *executor.Response
+	var execErr error
+	execReq := &executor.Request{Spec: resolved}
+	proxy, mode, err := s.effectiveProxy(ctx, in.Request.Options.Proxy)
+	switch {
+	case errors.Is(err, errProxyMissing):
+		execErr = errors.New(strings.TrimPrefix(err.Error(), errProxyMissing.Error()+": "))
+		out.Proxy = "missing"
+	case err != nil:
+		writeStoreError(w, err)
+		return
+	default:
+		execReq.Proxy.Mode = mode
+		if proxy != nil {
+			out.Proxy = proxy.Name
+			execReq.Proxy.URL, execErr = proxyURL(proxy)
+		}
+		if execErr == nil {
+			resp, execErr = s.executors.Execute(ctx, execReq)
+		}
+		if proxy == nil {
+			out.Proxy = proxyLabelDirect
+			if execReq.UsedEnvProxy {
+				out.Proxy = proxyLabelEnv
+			}
+		}
+	}
 	if execErr != nil {
 		out.Error = execErr.Error()
 	} else {
@@ -94,6 +123,7 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 			URL:       out.ResolvedURL,
 			Request:   in.Request,
 			Error:     out.Error,
+			Proxy:     out.Proxy,
 		}
 		if resp != nil {
 			h.Status = resp.Status

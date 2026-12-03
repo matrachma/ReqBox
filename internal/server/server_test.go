@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -25,7 +27,16 @@ func newTestServer(t *testing.T, pin string) (*httptest.Server, *http.Client) {
 	}
 	t.Cleanup(func() { d.Close() })
 	reg := executor.NewRegistry()
-	reg.Register(executor.NewHTTPExecutor(nil))
+	hx := executor.NewHTTPExecutor(nil)
+	// http.ProxyFromEnvironment reads the environment once per process and
+	// never proxies loopback targets, so tests read HTTP_PROXY on every call.
+	hx.EnvProxy = func(*http.Request) (*url.URL, error) {
+		if v := os.Getenv("HTTP_PROXY"); v != "" {
+			return url.Parse(v)
+		}
+		return nil, nil
+	}
+	reg.Register(hx)
 	assets := fstest.MapFS{
 		"index.html":           {Data: []byte("<html>app</html>")},
 		"assets/app-1.js":      {Data: []byte("console.log(1)")},
@@ -89,7 +100,13 @@ func TestPINAuth(t *testing.T) {
 	if code := call(t, c, "GET", ts.URL+"/api/collections", nil, nil); code != 200 {
 		t.Fatalf("after login = %d", code)
 	}
+	if code := call(t, c, "GET", ts.URL+"/api/proxies", nil, nil); code != 200 {
+		t.Fatalf("proxies after login = %d", code)
+	}
 	call(t, c, "POST", ts.URL+"/api/auth/logout", nil, nil)
+	if code := call(t, c, "GET", ts.URL+"/api/proxies", nil, nil); code != 401 {
+		t.Fatalf("proxies after logout = %d", code)
+	}
 	if code := call(t, c, "GET", ts.URL+"/api/collections", nil, nil); code != 401 {
 		t.Fatalf("after logout = %d", code)
 	}

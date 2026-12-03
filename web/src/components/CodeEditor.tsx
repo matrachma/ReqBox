@@ -7,6 +7,7 @@ import { json } from '@codemirror/lang-json'
 import { xml } from '@codemirror/lang-xml'
 import { html } from '@codemirror/lang-html'
 import { oneDark } from '@codemirror/theme-one-dark'
+import { currentTheme, onThemeChange, type Theme } from '../lib/theme'
 
 export type EditorLanguage = 'json' | 'xml' | 'html' | 'text'
 
@@ -41,11 +42,23 @@ function langExt(lang: EditorLanguage): Extension {
   return []
 }
 
+// Colours come from the CSS theme variables, so this works in both themes.
 const theme = EditorView.theme({
-  '&': { backgroundColor: 'var(--color-panel-2)' },
-  '.cm-gutters': { backgroundColor: 'var(--color-panel-2)', borderRight: '1px solid var(--color-line)' },
-  '.cm-content': { padding: '8px 0' },
+  '&': { backgroundColor: 'var(--color-panel-2)', color: 'var(--color-fg)' },
+  '.cm-gutters': { backgroundColor: 'var(--color-panel-2)', color: 'var(--color-faint)', borderRight: '1px solid var(--color-line)' },
+  '.cm-content': { padding: '8px 0', caretColor: 'var(--color-accent)' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--color-accent)' },
+  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'color-mix(in srgb, var(--color-tint) 4%, transparent)' },
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection': {
+    backgroundColor: 'color-mix(in srgb, var(--color-accent) 25%, transparent)',
+  },
 })
+
+// oneDark in dark mode. In light mode, basicSetup's built-in fallback
+// highlight style applies.
+function themeExt(t: Theme): Extension {
+  return t === 'dark' ? oneDark : []
+}
 
 export default function CodeEditor({
   value,
@@ -71,6 +84,7 @@ export default function CodeEditor({
   const langComp = useRef(new Compartment())
   const wrapComp = useRef(new Compartment())
   const roComp = useRef(new Compartment())
+  const themeComp = useRef(new Compartment())
 
   useEffect(() => {
     const v = new EditorView({
@@ -80,7 +94,7 @@ export default function CodeEditor({
         extensions: [
           basicSetup,
           keymap.of([indentWithTab]),
-          oneDark,
+          themeComp.current.of(themeExt(currentTheme())),
           theme,
           varHighlighter,
           langComp.current.of(langExt(language)),
@@ -94,7 +108,11 @@ export default function CodeEditor({
       }),
     })
     view.current = v
-    return () => v.destroy()
+    const off = onThemeChange((t) => v.dispatch({ effects: themeComp.current.reconfigure(themeExt(t)) }))
+    return () => {
+      off()
+      v.destroy()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

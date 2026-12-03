@@ -8,6 +8,7 @@ import ResponseViewer from './components/ResponseViewer'
 import CollectionsPanel from './components/CollectionsPanel'
 import HistoryPanel from './components/HistoryPanel'
 import EnvironmentsPanel, { EnvSelector } from './components/EnvironmentsPanel'
+import { ProxySelector } from './components/ProxiesPanel'
 import MorePanel from './components/MorePanel'
 import LockScreen from './components/LockScreen'
 import { ExportDialog, ImportDialog, SaveDialog } from './components/Dialogs'
@@ -28,15 +29,17 @@ function Header() {
   const setDialog = useApp((s) => s.setDialog)
   return (
     <header className="flex h-13 shrink-0 items-center gap-2 border-b border-line bg-panel px-3" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
-      <div className="flex items-center gap-2">
-        <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-black">
+      <div className="flex shrink-0 items-center gap-2">
+        <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-on-accent">
           <Box size={17} strokeWidth={2.5} />
         </div>
         <span className="font-semibold tracking-tight">ReqBox</span>
       </div>
-      <div className="flex-1" />
-      <EnvSelector />
-      <button className="btn-ghost" onClick={() => setDialog('import', true)} aria-label="Import" title="Import">
+      <div className="ml-auto flex min-w-0 items-center justify-end gap-1.5">
+        <EnvSelector className="min-w-0" />
+        <ProxySelector className="min-w-0" />
+      </div>
+      <button className="btn-ghost shrink-0" onClick={() => setDialog('import', true)} aria-label="Import" title="Import">
         <Upload size={18} />
       </button>
     </header>
@@ -68,14 +71,14 @@ function MobilePaneSwitch() {
         <button
           key={p}
           onClick={() => setPane(p)}
-          className={cx('chip justify-center gap-2 capitalize', pane === p ? 'bg-white/10 text-fg' : 'text-muted')}
+          className={cx('chip justify-center gap-2 capitalize', pane === p ? 'bg-tint/10 text-fg' : 'text-muted')}
         >
           {p}
           {p === 'response' && sending && <span className="h-2 w-2 animate-pulse rounded-full bg-accent" />}
           {p === 'response' && !sending && status !== undefined && (
             <span className={cx('mono text-xs font-bold', statusClass(status))}>{status}</span>
           )}
-          {p === 'response' && !sending && result?.error && !result.response && <span className="text-xs font-bold text-red-400">ERR</span>}
+          {p === 'response' && !sending && result?.error && !result.response && <span className="text-xs font-bold text-danger">ERR</span>}
         </button>
       ))}
     </div>

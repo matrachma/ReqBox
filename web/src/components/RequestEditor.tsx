@@ -3,6 +3,7 @@ import { Code2, Eye, EyeOff, FilePlus2, Paperclip, Plus, Save, Trash2, Wand2 } f
 import type { Auth, BodyMode, Extraction, MultipartField, RequestSpec } from '../types'
 import { setQuery } from '../lib/url'
 import { tryParseJSON } from '../lib/format'
+import { isProxyMissing, PROXY_DIRECT, PROXY_INHERIT, proxyChoiceLabel } from '../lib/proxy'
 import { isDirty, useApp } from '../store'
 import KeyValueEditor from './KeyValueEditor'
 import Code from './LazyCode'
@@ -296,7 +297,7 @@ function MultipartEditor({ fields, onChange }: { fields: MultipartField[]; onCha
               </label>
             )}
           </div>
-          <button className="btn-ghost text-muted hover:text-red-400" onClick={() => onChange(fields.filter((_, j) => j !== i))} aria-label="Remove">
+          <button className="btn-ghost text-muted hover:text-danger" onClick={() => onChange(fields.filter((_, j) => j !== i))} aria-label="Remove">
             <Trash2 size={16} />
           </button>
         </div>
@@ -350,7 +351,7 @@ function ExtractTab() {
               />
             </div>
           </div>
-          <button className="btn-ghost text-muted hover:text-red-400" onClick={() => set(rules.filter((_, j) => j !== i))} aria-label="Remove rule">
+          <button className="btn-ghost text-muted hover:text-danger" onClick={() => set(rules.filter((_, j) => j !== i))} aria-label="Remove rule">
             <Trash2 size={16} />
           </button>
         </div>
@@ -366,8 +367,35 @@ function SettingsTab() {
   const [spec, update] = useSpec()
   const o = spec.options
   const set = (p: Partial<RequestSpec['options']>) => update((s) => ({ ...s, options: { ...s.options, ...p } }))
+  const proxies = useApp((s) => s.proxies)
+  const defaultProxyId = useApp((s) => s.defaultProxyId)
+  const missing = isProxyMissing(o.proxy, proxies)
   return (
     <div className="flex max-w-md flex-col gap-2">
+      <div>
+        <label className="label" htmlFor="req-proxy">
+          Proxy
+        </label>
+        <select
+          id="req-proxy"
+          className={cx('field', missing && 'border-danger/60 text-danger')}
+          value={o.proxy}
+          onChange={(e) => set({ proxy: e.target.value })}
+        >
+          <option value={PROXY_INHERIT}>{proxyChoiceLabel(PROXY_INHERIT, proxies, defaultProxyId)}</option>
+          <option value={PROXY_DIRECT}>Direct (no proxy)</option>
+          {proxies.map((p) => (
+            <option key={p.id} value={String(p.id)}>
+              {p.name}
+            </option>
+          ))}
+          {missing && <option value={o.proxy}>{proxyChoiceLabel(o.proxy, proxies, defaultProxyId)} (missing)</option>}
+        </select>
+        {missing && <p className="mt-1 text-xs text-danger">This proxy was deleted. Sending will fail until you pick another.</p>}
+        {o.proxy === PROXY_INHERIT && defaultProxyId == null && (
+          <p className="mt-1 text-xs text-muted">With no default proxy, HTTP_PROXY / HTTPS_PROXY on the server apply.</p>
+        )}
+      </div>
       <div>
         <label className="label">Timeout (ms)</label>
         <input
@@ -382,7 +410,7 @@ function SettingsTab() {
       </div>
       <Toggle checked={o.followRedirects} onChange={(followRedirects) => set({ followRedirects })} label="Follow redirects (max 10)" />
       <Toggle checked={o.verifySSL} onChange={(verifySSL) => set({ verifySSL })} label="Verify SSL certificates" />
-      {!o.verifySSL && <p className="text-xs text-orange-400">TLS certificate errors will be ignored for this request.</p>}
+      {!o.verifySSL && <p className="text-xs text-warn">TLS certificate errors will be ignored for this request.</p>}
     </div>
   )
 }

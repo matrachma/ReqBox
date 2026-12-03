@@ -8,6 +8,7 @@ import type {
   ExecuteResult,
   ExecResponse,
   HistorySummary,
+  Proxy,
   RequestSpec,
 } from './types'
 
@@ -43,6 +44,8 @@ interface AppState {
   tree: CollectionNode[]
   envs: Environment[]
   activeEnvId: number | null
+  proxies: Proxy[]
+  defaultProxyId: number | null
   history: HistorySummary[]
   // editor
   draft: Draft
@@ -68,6 +71,8 @@ interface AppState {
   refreshTree: () => Promise<void>
   refreshEnvs: () => Promise<void>
   refreshHistory: () => Promise<void>
+  refreshProxies: () => Promise<void>
+  setDefaultProxy: (id: number | null) => Promise<void>
   setActiveEnv: (id: number | null) => Promise<void>
 
   updateSpec: (fn: (s: RequestSpec) => RequestSpec) => void
@@ -100,6 +105,8 @@ export const useApp = create<AppState>()(
       tree: [],
       envs: [],
       activeEnvId: null,
+      proxies: [],
+      defaultProxyId: null,
       history: [],
       draft: emptyDraft(),
       result: null,
@@ -136,7 +143,7 @@ export const useApp = create<AppState>()(
         await get().loadAll()
       },
       loadAll: async () => {
-        await Promise.all([get().refreshTree(), get().refreshEnvs(), get().refreshHistory()])
+        await Promise.all([get().refreshTree(), get().refreshEnvs(), get().refreshHistory(), get().refreshProxies()])
       },
       refreshTree: async () => {
         try {
@@ -158,6 +165,23 @@ export const useApp = create<AppState>()(
           set({ history: await api.history() })
         } catch {
           /* ignore */
+        }
+      },
+      refreshProxies: async () => {
+        try {
+          const [proxies, def] = await Promise.all([api.proxies(), api.defaultProxy()])
+          set({ proxies, defaultProxyId: def.id })
+        } catch (e) {
+          if (!(e instanceof ApiError && e.status === 401)) get().toast(errMsg(e), 'error')
+        }
+      },
+      setDefaultProxy: async (id) => {
+        set({ defaultProxyId: id })
+        try {
+          await api.setDefaultProxy(id)
+        } catch (e) {
+          get().toast(errMsg(e), 'error')
+          await get().refreshProxies()
         }
       },
       setActiveEnv: async (id) => {
@@ -212,6 +236,7 @@ export const useApp = create<AppState>()(
               unresolved: [],
               extracted: [],
               historyId: h.id,
+              proxy: h.proxy || undefined,
             },
             view: 'request',
             mobilePane: response || h.error ? 'response' : 'request',

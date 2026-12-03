@@ -4,6 +4,7 @@ import { api } from '../api'
 import { formatMs, statusClass, timeAgo } from '../lib/format'
 import { confirmAction, showActions, useApp } from '../store'
 import type { HistorySummary } from '../types'
+import { viaLabel } from '../lib/proxy'
 import { cx, Empty, MethodBadge } from './ui'
 
 function dayLabel(iso: string) {
@@ -95,11 +96,12 @@ export default function HistoryPanel() {
                   <span className="min-w-0 flex-1">
                     <span className="mono block truncate text-[13px]">{h.url.replace(/^https?:\/\//, '')}</span>
                     <span className="flex gap-3 text-xs text-muted">
-                      <span className={cx('mono font-semibold', h.error ? 'text-red-400' : statusClass(h.status))}>
+                      <span className={cx('mono font-semibold', h.error ? 'text-danger' : statusClass(h.status))}>
                         {h.error ? 'ERR' : h.status}
                       </span>
                       <span className="mono">{formatMs(h.durationMs)}</span>
                       <span>{timeAgo(h.createdAt)}</span>
+                      {h.proxy && h.proxy !== 'direct' && <span className="truncate text-accent">{viaLabel(h.proxy)}</span>}
                     </span>
                   </span>
                 </button>

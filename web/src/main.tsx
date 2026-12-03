@@ -2,6 +2,11 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App'
+import { watchTheme } from './lib/theme'
+
+// The inline script in index.html already applied the theme; this keeps it
+// live (e.g. following the OS while the preference is "system").
+watchTheme()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

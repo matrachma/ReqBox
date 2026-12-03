@@ -11,6 +11,51 @@
   --color-fg: #e6e8ee;
   --color-accent: #f97316;
   --color-accent-2: #fb923c;
+  --color-on-accent: #000;
+  /* overlay tint for hover / selected states (used with an alpha, e.g. bg-tint/5) */
+  --color-tint: #fff;
+  --color-faint: #71717a;
+  --color-control: #3f3f46;
+  --color-scrollbar: #2c3341;
+  /* semantic and method colours */
+  --color-danger: #f87171;
+  --color-success: #34d399;
+  --color-warn: #fb923c;
+  --color-info: #38bdf8;
+  --color-violet: #a78bfa;
+  --color-amber: #fbbf24;
+  --color-teal: #2dd4bf;
+  --color-pink: #f472b6;
+}
+
+/* Light theme: the same tokens, selected by <html data-theme="light">
+   (set before first paint by the inline script in index.html). */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --color-bg: #f5f6f8;
+  --color-panel: #ffffff;
+  --color-panel-2: #eef0f4;
+  --color-line: #d9dde4;
+  --color-muted: #586170;
+  --color-fg: #151922;
+  --color-accent: #ea580c;
+  --color-accent-2: #c2410c;
+  --color-on-accent: #000;
+  --color-tint: #000;
+  --color-faint: #8a919d;
+  --color-control: #c7ccd4;
+  --color-scrollbar: #c3c8d0;
+  --color-danger: #c81e1e;
+  --color-success: #047857;
+  --color-warn: #c2410c;
+  --color-info: #0369a1;
+  --color-violet: #6d28d9;
+  --color-amber: #a16207;
+  --color-teal: #0f766e;
+  --color-pink: #be185d;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 
 @layer base {
@@ -45,11 +90,11 @@
     }
   }
   ::selection {
-    background: rgb(249 115 22 / 0.35);
+    background: color-mix(in srgb, var(--color-accent) 35%, transparent);
   }
   * {
     scrollbar-width: thin;
-    scrollbar-color: #2c3341 transparent;
+    scrollbar-color: var(--color-scrollbar) transparent;
   }
 }
 
@@ -66,15 +111,15 @@
 }
 
 @utility btn-primary {
-  @apply btn bg-accent text-black hover:bg-accent-2;
+  @apply btn bg-accent text-on-accent hover:bg-accent-2;
 }
 
 @utility btn-ghost {
-  @apply btn text-fg/90 hover:bg-white/5;
+  @apply btn text-fg/90 hover:bg-tint/5;
 }
 
 @utility btn-outline {
-  @apply btn border border-line bg-panel-2 hover:bg-white/5;
+  @apply btn border border-line bg-panel-2 hover:bg-tint/5;
 }
 
 @utility btn-danger {
@@ -117,7 +162,7 @@
   overflow: auto;
 }
 .cm-var {
-  color: #fb923c;
-  background: rgb(249 115 22 / 0.12);
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
   border-radius: 3px;
 }

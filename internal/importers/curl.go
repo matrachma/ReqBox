@@ -132,8 +132,10 @@ var curlValueFlags = map[string]string{
 	"--url": "url",
 	"-m":    "max-time", "--max-time": "max-time",
 	"--oauth2-bearer": "bearer",
+	"-x":              "proxy", "--proxy": "proxy",
 	// accepted but ignored
-	"-o": "", "--output": "", "--connect-timeout": "", "-x": "", "--proxy": "", "-w": "", "--write-out": "",
+	"-U": "", "--proxy-user": "",
+	"-o": "", "--output": "", "--connect-timeout": "", "-w": "", "--write-out": "",
 	"--retry": "", "-c": "", "--cookie-jar": "", "--cacert": "", "--cert": "", "--key": "", "-r": "", "--range": "",
 	"--resolve": "", "--limit-rate": "", "-T": "", "--upload-file": "", "-E": "", "--max-redirs": "",
 }
@@ -151,6 +153,19 @@ var jsonLike = regexp.MustCompile(`^\s*[\[{]`)
 
 // ParseCurl parses a cURL command into a request spec.
 func ParseCurl(cmd string) (model.RequestSpec, error) {
+	spec, _, err := ParseCurlProxy(cmd)
+	return spec, err
+}
+
+// ParseCurlProxy parses a cURL command into a request spec and also returns
+// the -x/--proxy value (or ""). The spec's proxy choice is left as inherit;
+// mapping the URL to a saved proxy is up to the caller.
+func ParseCurlProxy(cmd string) (spec model.RequestSpec, proxy string, err error) {
+	spec, err = parseCurl(cmd, &proxy)
+	return spec, proxy, err
+}
+
+func parseCurl(cmd string, proxy *string) (model.RequestSpec, error) {
 	spec := model.NewRequestSpec()
 	words, err := tokenize(strings.TrimSpace(cmd))
 	if err != nil {
@@ -248,6 +263,8 @@ func ParseCurl(cmd string) (model.RequestSpec, error) {
 			}
 		case "url":
 			rawURL = val
+		case "proxy":
+			*proxy = val
 		case "max-time":
 			if f, err := strconv.ParseFloat(val, 64); err == nil && f > 0 {
 				spec.Options.TimeoutMs = int(f * 1000)

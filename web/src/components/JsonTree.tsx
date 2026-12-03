@@ -45,14 +45,14 @@ export function filterJson(v: unknown, q: string): unknown {
 }
 
 function Primitive({ v }: { v: unknown }) {
-  if (v === null) return <span className="text-zinc-500">null</span>
+  if (v === null) return <span className="text-faint">null</span>
   switch (typeof v) {
     case 'string':
-      return <span className="break-all text-emerald-300">"{v}"</span>
+      return <span className="break-all text-success">"{v}"</span>
     case 'number':
-      return <span className="text-sky-300">{String(v)}</span>
+      return <span className="text-info">{String(v)}</span>
     case 'boolean':
-      return <span className="text-violet-300">{String(v)}</span>
+      return <span className="text-violet">{String(v)}</span>
   }
   return <span>{String(v)}</span>
 }
@@ -89,7 +89,7 @@ const Node = memo(function Node({
       <button
         className={cx(
           'mono shrink-0 rounded px-0.5 text-left',
-          typeof name === 'number' ? 'text-zinc-500' : 'text-orange-300',
+          typeof name === 'number' ? 'text-faint' : 'text-warn',
           selected === pathKey && 'bg-accent/25',
         )}
         onClick={(e) => {
@@ -98,7 +98,7 @@ const Node = memo(function Node({
         }}
       >
         {typeof name === 'number' ? name : `"${name}"`}
-        <span className="text-zinc-500">:</span>
+        <span className="text-faint">:</span>
       </button>
     )
 
@@ -115,13 +115,13 @@ const Node = memo(function Node({
   return (
     <div>
       <div
-        className="flex min-h-7 cursor-pointer items-center gap-1 py-0.5 hover:bg-white/[0.03]"
+        className="flex min-h-7 cursor-pointer items-center gap-1 py-0.5 hover:bg-tint/[0.03]"
         style={{ paddingLeft: depth * 14 }}
         onClick={() => setOpen(!open)}
       >
-        <ChevronRight size={14} className={cx('shrink-0 text-zinc-500 transition-transform', open && 'rotate-90')} />
+        <ChevronRight size={14} className={cx('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
         {label}
-        <span className="mono text-zinc-500">
+        <span className="mono text-faint">
           {isArr ? '[' : '{'}
           {!open && (
             <>
@@ -150,7 +150,7 @@ const Node = memo(function Node({
               Show more ({entries.length - limit} remaining)
             </button>
           )}
-          <div className="mono text-zinc-500" style={{ paddingLeft: depth * 14 + 18 }}>
+          <div className="mono text-faint" style={{ paddingLeft: depth * 14 + 18 }}>
             {isArr ? ']' : '}'}
           </div>
         </>

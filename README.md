@@ -52,11 +52,11 @@ Then open **http://localhost:3000** in Chrome on the phone and use **⋮ → Add
 | `REQBOX_DNS` | `-dns` | *(auto)* | DNS server(s) for outbound requests, e.g. `1.1.1.1` or `8.8.8.8:53,1.1.1.1`. |
 | `REQBOX_HISTORY_LIMIT` | | `200` | Number of history entries kept. |
 
-On Android there is no `/etc/resolv.conf`, so ReqBox reads Termux's `$PREFIX/etc/resolv.conf` and falls back to `1.1.1.1` / `8.8.8.8`. Outbound requests honour `HTTP(S)_PROXY` / `NO_PROXY`.
+On Android there is no `/etc/resolv.conf`, so ReqBox reads Termux's `$PREFIX/etc/resolv.conf` and falls back to `1.1.1.1` / `8.8.8.8`. Outbound requests honour `HTTP(S)_PROXY` / `NO_PROXY` unless you pick a saved proxy: add HTTP, HTTPS or SOCKS5 proxies under **More → Proxies**, choose a default from the chip next to the environment selector, or pin a single request to a proxy (or to Direct) in its Settings tab.
 
 ### Security
 
-ReqBox is an HTTP proxy: anyone who can reach it can make requests **from your device** (including to your local network). When you bind to `0.0.0.0` on a shared network, **set `REQBOX_PIN`**, or bind to `127.0.0.1`. PIN attempts are rate-limited per IP. State-changing API calls must be same-origin JSON requests, which stops other websites from driving your instance. Secret variables are stored in plain text in the SQLite file and left out of backups unless you choose to include them.
+ReqBox is an HTTP proxy: anyone who can reach it can make requests **from your device** (including to your local network). When you bind to `0.0.0.0` on a shared network, **set `REQBOX_PIN`**, or bind to `127.0.0.1`. PIN attempts are rate-limited per IP. State-changing API calls must be same-origin JSON requests, which stops other websites from driving your instance. Secret variables are stored in plain text in the SQLite file and left out of backups unless you choose to include them. Saved proxy passwords are also stored in plain text; the API never returns them, but full backups always include them so a restore brings back your proxies.
 
 ```sh
 REQBOX_PIN=482913 ./reqbox

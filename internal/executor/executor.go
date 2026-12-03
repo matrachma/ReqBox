@@ -14,9 +14,34 @@ import (
 	"github.com/matrachma/reqbox/internal/model"
 )
 
+// ProxyMode says how a request picks its proxy.
+type ProxyMode int
+
+const (
+	// ProxyFromEnvironment honours HTTP_PROXY / HTTPS_PROXY / NO_PROXY.
+	ProxyFromEnvironment ProxyMode = iota
+	// ProxyNone connects directly, ignoring the environment.
+	ProxyNone
+	// ProxyFixed sends the request through Proxy.URL.
+	ProxyFixed
+)
+
+// Proxy is the effective proxy for one request. The zero value means "from
+// environment". For ProxyFixed, URL carries any credentials as userinfo and
+// its scheme is http, https, socks5 (local DNS) or socks5h (remote DNS).
+type Proxy struct {
+	Mode ProxyMode
+	URL  *url.URL
+}
+
 // Request is a fully resolved request (variables already interpolated).
 type Request struct {
-	Spec model.RequestSpec
+	Spec  model.RequestSpec
+	Proxy Proxy
+
+	// UsedEnvProxy is set by the executor when an environment proxy matched
+	// the request (only possible with ProxyFromEnvironment).
+	UsedEnvProxy bool
 }
 
 // Header is a single response header line (order and duplicates preserved).

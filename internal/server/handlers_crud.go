@@ -366,6 +366,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(m, "active_environment_id")
+	delete(m, store.DefaultProxyKey)
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -376,7 +377,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range in {
 		k = strings.TrimSpace(k)
-		if k == "" || strings.HasPrefix(k, "_") || k == "active_environment_id" || len(k) > 100 || len(v) > 64<<10 {
+		if k == "" || strings.HasPrefix(k, "_") || k == "active_environment_id" || k == store.DefaultProxyKey || len(k) > 100 || len(v) > 64<<10 {
 			writeError(w, http.StatusBadRequest, "invalid setting key: "+k)
 			return
 		}

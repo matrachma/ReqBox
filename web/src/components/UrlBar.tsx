@@ -1,7 +1,8 @@
-import { Loader2, Send, Square } from 'lucide-react'
+import { Loader2, Route, Send, Square } from 'lucide-react'
 import { METHODS } from '../types'
 import { methodColor } from '../lib/format'
 import { syncParamsFromUrl } from '../lib/spec'
+import { proxyBadge } from '../lib/proxy'
 import { useApp } from '../store'
 import { cx } from './ui'
 
@@ -12,6 +13,9 @@ export default function UrlBar({ compact }: { compact?: boolean }) {
   const send = useApp((s) => s.send)
   const cancel = useApp((s) => s.cancel)
   const sending = useApp((s) => s.sending)
+  const proxies = useApp((s) => s.proxies)
+  // A non-inherit route is never hidden in the Settings sub-tab.
+  const badge = proxyBadge(spec.options.proxy, proxies)
 
   return (
     <form
@@ -51,6 +55,19 @@ export default function UrlBar({ compact }: { compact?: boolean }) {
           updateSpec((s) => ({ ...s, url, params: syncParamsFromUrl(url, s.params) }))
         }}
       />
+      {badge && (
+        <span
+          className={cx(
+            'flex max-w-28 shrink-0 items-center gap-1 self-center rounded-full border px-2 py-1 text-xs',
+            badge.missing ? 'border-danger/50 text-danger' : 'border-accent/50 text-accent',
+          )}
+          title={badge.missing ? 'Pinned proxy no longer exists: pick another in Settings' : `Proxy: ${badge.text} (set in the request Settings tab)`}
+          aria-label={`Proxy: ${badge.text}`}
+        >
+          <Route size={13} className="shrink-0" />
+          <span className={cx('truncate', compact && 'max-sm:hidden')}>{badge.text}</span>
+        </span>
+      )}
       {sending ? (
         <button type="button" className="btn-outline shrink-0 px-3" onClick={cancel} aria-label="Cancel request">
           <Loader2 size={18} className="animate-spin" />

@@ -1,9 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,6 +15,7 @@ import (
 	"github.com/matrachma/reqbox/internal/importers"
 	"github.com/matrachma/reqbox/internal/interpolate"
 	"github.com/matrachma/reqbox/internal/model"
+	"github.com/matrachma/reqbox/internal/store"
 )
 
 func nowISO() string { return time.Now().UTC().Format(time.RFC3339) }
@@ -41,7 +46,18 @@ type importOutput struct {
 	Kind         string             `json:"kind"`
 	Collections  []importedRef      `json:"collections"`
 	Environments []importedRef      `json:"environments"`
+	Proxies      []importedRef      `json:"proxies,omitempty"`
 	Request      *model.RequestSpec `json:"request,omitempty"`
+}
+
+// parseCurl parses a cURL command and maps its -x proxy to a saved proxy with
+// the same URL. Unknown proxies are ignored; imports never create proxies.
+func (s *Server) parseCurl(ctx context.Context, cmd string) (model.RequestSpec, error) {
+	spec, proxy, err := importers.ParseCurlProxy(cmd)
+	if err == nil && proxy != "" {
+		spec.Options.Proxy = s.matchSavedProxy(ctx, proxy)
+	}
+	return spec, err
 }
 
 func (s *Server) handleImportCurl(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +65,7 @@ func (s *Server) handleImportCurl(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	spec, err := importers.ParseCurl(in.Content)
+	spec, err := s.parseCurl(r.Context(), in.Content)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "cURL: "+err.Error())
 		return
@@ -95,7 +111,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 
 	switch kind {
 	case importers.KindCurl:
-		spec, err := importers.ParseCurl(in.Content)
+		spec, err := s.parseCurl(ctx, in.Content)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "cURL: "+err.Error())
 			return
@@ -142,7 +158,22 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "not a ReqBox backup")
 			return
 		}
+		// Proxies first, so request references can be remapped to new ids.
+		ids := map[string]string{}
+		for _, p := range b.Proxies {
+			pw := p.Password
+			np, err := s.store.CreateProxy(ctx, store.ProxyInput{Name: p.Name, URL: p.URL, Username: p.Username, Password: &pw})
+			if err != nil {
+				writeStoreError(w, fmt.Errorf("proxy %q: %w", p.Name, err))
+				return
+			}
+			if p.ID != "" {
+				ids[p.ID] = strconv.FormatInt(np.ID, 10)
+			}
+			out.Proxies = append(out.Proxies, importedRef{ID: np.ID, Name: np.Name})
+		}
 		for _, c := range b.Collections {
+			c.RemapProxies(ids)
 			if !addCollection(c) {
 				return
 			}
@@ -181,7 +212,18 @@ func (s *Server) handleExportCode(w http.ResponseWriter, r *http.Request) {
 		}
 		spec = interpolate.New(env.VarMap()).Spec(spec)
 	}
-	code, err := exporters.Export(in.Format, in.Name, spec)
+	var opts exporters.Options
+	if strings.EqualFold(in.Format, "curl") {
+		p, _, err := s.effectiveProxy(r.Context(), in.Request.Options.Proxy)
+		if err != nil && !errors.Is(err, errProxyMissing) {
+			writeStoreError(w, err)
+			return
+		}
+		if p != nil {
+			opts.Proxy = &exporters.Proxy{URL: p.URL, Username: p.Username, Password: p.Password}
+		}
+	}
+	code, err := exporters.ExportWith(in.Format, in.Name, spec, opts)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -202,7 +244,16 @@ func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeSecrets := truthy(r.URL.Query().Get("secrets"))
+	proxies, err := s.store.ListProxies(ctx)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	b := model.Backup{Format: model.BackupFormat, Version: 1, ExportedAt: nowISO(), Collections: cols, Environments: []model.EnvironmentDoc{}}
+	// Proxy credentials are always included so a restore brings back the full setup.
+	for _, p := range proxies {
+		b.Proxies = append(b.Proxies, model.ProxyDoc{ID: strconv.FormatInt(p.ID, 10), Name: p.Name, URL: p.URL, Username: p.Username, Password: p.Password})
+	}
 	for _, e := range envs {
 		doc := model.EnvironmentDoc{Name: e.Name, Variables: []model.Variable{}}
 		for _, v := range e.Variables {

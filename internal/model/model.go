@@ -89,11 +89,18 @@ type Body struct {
 	Multipart   []MultipartField `json:"multipart,omitempty"`
 }
 
+// Proxy choices stored in Options.Proxy (anything else is a saved proxy id).
+const (
+	ProxyInherit = ""       // use the default proxy, else the environment
+	ProxyDirect  = "direct" // connect directly, ignoring default and environment
+)
+
 // Options are per-request execution settings.
 type Options struct {
-	TimeoutMs       int  `json:"timeoutMs"`
-	FollowRedirects bool `json:"followRedirects"`
-	VerifySSL       bool `json:"verifySSL"`
+	TimeoutMs       int    `json:"timeoutMs"`
+	FollowRedirects bool   `json:"followRedirects"`
+	VerifySSL       bool   `json:"verifySSL"`
+	Proxy           string `json:"proxy"` // "" inherit, "direct", or a saved proxy id
 }
 
 // Extraction copies a value from a response into an environment variable.
@@ -183,6 +190,7 @@ func (r *RequestSpec) Normalize() {
 	if r.Options.TimeoutMs <= 0 {
 		r.Options.TimeoutMs = 30000
 	}
+	r.Options.Proxy = strings.TrimSpace(r.Options.Proxy)
 }
 
 // HeaderValue returns the first enabled header value matching name
@@ -255,6 +263,16 @@ func (c *CollectionDoc) CountRequests() int {
 	return len(c.Requests) + count(c.Folders)
 }
 
+// ProxyDoc is a portable saved proxy (backup). ID is the proxy's id in the
+// source instance, so request specs referencing it can be remapped on restore.
+type ProxyDoc struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+}
+
 // Backup is the full ReqBox export format.
 type Backup struct {
 	Format       string           `json:"format"` // "reqbox-backup"
@@ -262,6 +280,28 @@ type Backup struct {
 	ExportedAt   string           `json:"exportedAt"`
 	Collections  []CollectionDoc  `json:"collections"`
 	Environments []EnvironmentDoc `json:"environments"`
+	Proxies      []ProxyDoc       `json:"proxies,omitempty"`
+}
+
+// RemapProxies rewrites Options.Proxy in every request of the tree using ids
+// (old id -> new id). References not in the map are left unchanged.
+func (c *CollectionDoc) RemapProxies(ids map[string]string) {
+	remap := func(rs []RequestDoc) {
+		for i := range rs {
+			if n, ok := ids[rs[i].Spec.Options.Proxy]; ok {
+				rs[i].Spec.Options.Proxy = n
+			}
+		}
+	}
+	var walk func(fs []FolderDoc)
+	walk = func(fs []FolderDoc) {
+		for i := range fs {
+			remap(fs[i].Requests)
+			walk(fs[i].Folders)
+		}
+	}
+	remap(c.Requests)
+	walk(c.Folders)
 }
 
 // BackupFormat identifies ReqBox backup documents.

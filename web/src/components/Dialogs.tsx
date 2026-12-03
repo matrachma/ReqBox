@@ -154,7 +154,7 @@ export function ExportDialog() {
           </button>
         </div>
         {err ? (
-          <p className="text-sm text-red-400">{err}</p>
+          <p className="text-sm text-danger">{err}</p>
         ) : (
           <Code value={code} readOnly wrap={false} className="h-[50dvh] overflow-hidden rounded-lg border border-line" />
         )}
@@ -209,6 +209,7 @@ export function ImportDialog() {
         const parts: string[] = []
         for (const c of r.collections) parts.push(`collection “${c.name}” (${c.requests ?? 0} requests)`)
         for (const e of r.environments) parts.push(`environment “${e.name}”`)
+        if (r.proxies?.length) parts.push(`${r.proxies.length} prox${r.proxies.length === 1 ? 'y' : 'ies'}`)
         toast(`Imported ${parts.join(', ')}`, 'success')
         await loadAll()
         setView(r.collections.length ? 'collections' : 'envs')
@@ -273,7 +274,7 @@ export function ImportDialog() {
           spellCheck={false}
           onChange={(e) => setContent(e.target.value)}
         />
-        {err && <p className="text-sm text-red-400">{err}</p>}
+        {err && <p className="text-sm text-danger">{err}</p>}
       </div>
     </Sheet>
   )

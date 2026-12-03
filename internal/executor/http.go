@@ -38,6 +38,9 @@ var UserAgent = "ReqBox/0.1"
 // HTTPExecutor executes HTTP/HTTPS requests with httptrace timing.
 type HTTPExecutor struct {
 	Resolver *net.Resolver
+	// EnvProxy picks the proxy for ProxyFromEnvironment requests; nil means
+	// http.ProxyFromEnvironment.
+	EnvProxy func(*http.Request) (*url.URL, error)
 }
 
 // NewHTTPExecutor returns an HTTP executor using resolver for DNS.
@@ -323,7 +326,6 @@ func (e *HTTPExecutor) Execute(ctx context.Context, r *Request) (*Response, erro
 
 	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Resolver: e.Resolver}
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           dialer.DialContext,
 		TLSClientConfig:       &tls.Config{InsecureSkipVerify: !spec.Options.VerifySSL}, //nolint:gosec // user-controlled toggle
 		ForceAttemptHTTP2:     true,
@@ -332,6 +334,39 @@ func (e *HTTPExecutor) Execute(ctx context.Context, r *Request) (*Response, erro
 		ResponseHeaderTimeout: timeout,
 	}
 	defer transport.CloseIdleConnections()
+	httpProxy := false // an http(s) proxy that may answer 407 itself
+	switch r.Proxy.Mode {
+	case ProxyFromEnvironment:
+		envProxy := e.EnvProxy
+		if envProxy == nil {
+			envProxy = http.ProxyFromEnvironment
+		}
+		transport.Proxy = func(req *http.Request) (*url.URL, error) {
+			u, err := envProxy(req)
+			if u != nil {
+				r.UsedEnvProxy = true
+				httpProxy = true
+			}
+			return u, err
+		}
+	case ProxyNone:
+		// direct
+	case ProxyFixed:
+		if r.Proxy.URL == nil {
+			return nil, errors.New("proxy URL is missing")
+		}
+		switch strings.ToLower(r.Proxy.URL.Scheme) {
+		case "http", "https":
+			transport.Proxy = http.ProxyURL(r.Proxy.URL)
+			httpProxy = true
+		case "socks5", "socks5h":
+			sd := &socksDialer{proxy: r.Proxy.URL, dialer: dialer, resolver: e.Resolver,
+				remoteDNS: strings.EqualFold(r.Proxy.URL.Scheme, "socks5h")}
+			transport.DialContext = sd.DialContext
+		default:
+			return nil, fmt.Errorf("unsupported proxy scheme %q", r.Proxy.URL.Scheme)
+		}
+	}
 
 	redirects := 0
 	client := &http.Client{
@@ -355,6 +390,11 @@ func (e *HTTPExecutor) Execute(ctx context.Context, r *Request) (*Response, erro
 		return nil, friendlyError(err, timeout)
 	}
 	defer resp.Body.Close()
+	if httpProxy && resp.StatusCode == http.StatusProxyAuthRequired {
+		// For plain-http targets the proxy answers 407 itself (for https it
+		// fails the CONNECT); report both the same way.
+		return nil, errors.New("proxy error: 407 Proxy Authentication Required (check the proxy username and password)")
+	}
 
 	var reader io.Reader = resp.Body
 	if userAcceptEncoding {
@@ -461,7 +501,10 @@ func friendlyError(err error, timeout time.Duration) error {
 	var unknownAuth x509.UnknownAuthorityError
 	var hostErr x509.HostnameError
 	var opErr *net.OpError
+	var socksErr *socksError
 	switch {
+	case errors.As(err, &socksErr):
+		return socksErr
 	case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
 		return fmt.Errorf("request timed out after %s", timeout)
 	case errors.Is(err, context.Canceled):
@@ -470,8 +513,12 @@ func friendlyError(err error, timeout time.Duration) error {
 		return fmt.Errorf("DNS lookup failed for %s: %s", dnsErr.Name, dnsErr.Err)
 	case errors.As(err, &certErr), errors.As(err, &unknownAuth), errors.As(err, &hostErr):
 		return fmt.Errorf("TLS certificate error: %v (disable SSL verification in the request settings to ignore)", err)
+	case errors.As(err, &opErr) && opErr.Op == "proxyconnect":
+		return fmt.Errorf("proxy error: cannot connect to proxy: %v", opErr.Err)
 	case errors.As(err, &opErr) && opErr.Op == "dial":
 		return fmt.Errorf("connection failed: %v", opErr.Err)
+	case strings.Contains(err.Error(), "Proxy Authentication Required"):
+		return errors.New("proxy error: 407 Proxy Authentication Required (check the proxy username and password)")
 	}
 	return err
 }

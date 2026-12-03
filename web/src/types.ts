@@ -43,6 +43,8 @@ export interface Options {
   timeoutMs: number
   followRedirects: boolean
   verifySSL: boolean
+  /** '' inherit (default proxy, else env), 'direct', or a saved proxy id. */
+  proxy: string
 }
 
 export interface Extraction {
@@ -113,6 +115,8 @@ export interface ExecuteResult {
   extractEnvironmentId?: number
   extractError?: string
   historyId?: number
+  /** Proxy actually used: a proxy name, 'direct', 'env' or 'missing'. */
+  proxy?: string
 }
 
 export interface RequestSummary {
@@ -174,6 +178,7 @@ export interface HistorySummary {
   durationMs: number
   size: number
   error: string
+  proxy: string
   createdAt: string
 }
 
@@ -186,5 +191,23 @@ export interface ImportResult {
   kind: string
   collections: { id: number; name: string; requests?: number }[]
   environments: { id: number; name: string }[]
+  proxies?: { id: number; name: string }[]
   request?: RequestSpec
+}
+
+export interface Proxy {
+  id: number
+  name: string
+  url: string
+  username: string
+  hasPassword: boolean
+  createdAt: string
+}
+
+export interface ProxyInput {
+  name: string
+  url: string
+  username: string
+  /** Omit to keep the stored password; '' clears it. */
+  password?: string
 }

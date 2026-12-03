@@ -36,7 +36,7 @@ export function Toggle({
         onClick={() => onChange(!checked)}
         className={cx(
           'relative h-6 w-10 shrink-0 rounded-full transition-colors',
-          checked ? 'bg-accent' : 'bg-zinc-700',
+          checked ? 'bg-accent' : 'bg-control',
         )}
       >
         <span
@@ -63,7 +63,7 @@ export function Checkbox({ checked, onChange, title }: { checked: boolean; onCha
       <span
         className={cx(
           'flex h-5 w-5 items-center justify-center rounded border text-[11px] font-bold',
-          checked ? 'border-accent bg-accent text-black' : 'border-zinc-600',
+          checked ? 'border-accent bg-accent text-on-accent' : 'border-faint',
         )}
       >
         {checked ? '✓' : ''}
@@ -94,7 +94,7 @@ export function Tabs<T extends string>({
           onClick={() => onChange(t.id)}
           className={cx(
             'chip gap-1.5',
-            value === t.id ? 'bg-white/10 text-fg' : 'text-muted hover:text-fg',
+            value === t.id ? 'bg-tint/10 text-fg' : 'text-muted hover:text-fg',
           )}
         >
           {t.label}
@@ -157,7 +157,7 @@ export function Sheet({
 export function Empty({ icon, title, hint, action }: { icon?: ReactNode; title: string; hint?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center text-muted">
-      {icon && <div className="text-zinc-600">{icon}</div>}
+      {icon && <div className="text-faint">{icon}</div>}
       <div className="text-sm font-medium text-fg/80">{title}</div>
       {hint && <div className="max-w-xs text-xs">{hint}</div>}
       {action}
@@ -176,8 +176,8 @@ export function Toasts() {
           onClick={() => dismiss(t.id)}
           className={cx(
             'pointer-events-auto max-w-md rounded-lg border px-4 py-2.5 text-left text-sm shadow-lg backdrop-blur',
-            t.kind === 'error' && 'border-red-500/40 bg-red-950/90 text-red-100',
-            t.kind === 'success' && 'border-emerald-500/40 bg-emerald-950/90 text-emerald-100',
+            t.kind === 'error' && 'border-danger/50 bg-panel-2 text-danger',
+            t.kind === 'success' && 'border-success/50 bg-panel-2 text-success',
             t.kind === 'info' && 'border-line bg-panel-2/95',
           )}
         >
@@ -268,7 +268,7 @@ export function Dialogs() {
           {actions?.actions.map((a) => (
             <button
               key={a.label}
-              className={cx('btn-ghost justify-start text-base', a.danger && 'text-red-400')}
+              className={cx('btn-ghost justify-start text-base', a.danger && 'text-danger')}
               onClick={() => {
                 closeActions()
                 a.onSelect()

@@ -9,7 +9,7 @@ export function newSpec(): RequestSpec {
     headers: [],
     auth: { type: 'none' },
     body: { mode: 'none' },
-    options: { timeoutMs: 30000, followRedirects: true, verifySSL: true },
+    options: { timeoutMs: 30000, followRedirects: true, verifySSL: true, proxy: '' },
     extractions: [],
   }
 }
@@ -26,7 +26,8 @@ export function normalizeSpec(s: Partial<RequestSpec> | null | undefined): Reque
     headers: s?.headers ?? [],
     auth: { ...d.auth, ...s?.auth },
     body: { ...d.body, ...s?.body },
-    options: { ...d.options, ...s?.options },
+    // proxy '' means inherit; never default it to 'direct' (that would bypass the default proxy)
+    options: { ...d.options, ...s?.options, proxy: s?.options?.proxy ?? '' },
     extractions: s?.extractions ?? [],
   }
   spec.params = syncParamsFromUrl(spec.url, spec.params)
