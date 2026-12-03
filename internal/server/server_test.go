@@ -1028,3 +1028,127 @@ func TestBackupRestoreProxies(t *testing.T) {
 		t.Fatalf("legacy import = %d %+v", code, legacyImp)
 	}
 }
+
+func TestCurlProxyExportImport(t *testing.T) {
+	ts, c := newTestServer(t, "")
+
+	var defProxy, expProxy store.Proxy
+	if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
+		"name":     "Burp",
+		"url":      "http://127.0.0.1:8080",
+		"username": "defuser",
+		"password": "defpass",
+	}, &defProxy); code != 201 {
+		t.Fatalf("create defProxy = %d", code)
+	}
+	if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
+		"name": "SSH",
+		"url":  "socks5h://127.0.0.1:1080",
+	}, &expProxy); code != 201 {
+		t.Fatalf("create expProxy = %d", code)
+	}
+	if code := call(t, c, "PUT", ts.URL+"/api/proxies/default", map[string]any{"id": defProxy.ID}, nil); code != 200 {
+		t.Fatalf("set default proxy = %d", code)
+	}
+
+	export := func(format string, proxyOpt string) string {
+		t.Helper()
+		var res map[string]string
+		req := map[string]any{"method": "GET", "url": "https://api.example.com/items"}
+		if proxyOpt != "__omit__" {
+			req["options"] = map[string]any{"proxy": proxyOpt}
+		}
+		if code := call(t, c, "POST", ts.URL+"/api/export/code", map[string]any{
+			"format":  format,
+			"name":    "Items",
+			"request": req,
+		}, &res); code != 200 {
+			t.Fatalf("export %s (%q) = %d", format, proxyOpt, code)
+		}
+		return res["code"]
+	}
+
+	// Explicit proxy without credentials emits -x only.
+	expCurl := export("curl", itoa(expProxy.ID))
+	if !strings.Contains(expCurl, "-x 'socks5h://127.0.0.1:1080'") || strings.Contains(expCurl, " -U ") {
+		t.Fatalf("explicit curl = %s", expCurl)
+	}
+
+	// Inherit ("") and omitted options.proxy use the global default proxy + credentials.
+	defCurl := export("curl", "")
+	if !strings.Contains(defCurl, "-x 'http://127.0.0.1:8080'") || !strings.Contains(defCurl, "-U 'defuser:defpass'") {
+		t.Fatalf("inherit curl = %s", defCurl)
+	}
+	if omitCurl := export("curl", "__omit__"); omitCurl != defCurl {
+		t.Fatalf("omitted proxy curl mismatch:\n%s\nvs\n%s", omitCurl, defCurl)
+	}
+
+	// Direct bypasses the global default proxy.
+	directCurl := export("curl", "direct")
+	if strings.Contains(directCurl, " -x ") || strings.Contains(directCurl, " -U ") {
+		t.Fatalf("direct curl unexpectedly emitted proxy flags:\n%s", directCurl)
+	}
+
+	// Missing explicit proxy ID omits proxy flags cleanly.
+	missingCurl := export("curl", "99999")
+	if strings.Contains(missingCurl, " -x ") || strings.Contains(missingCurl, " -U ") {
+		t.Fatalf("missing proxy curl unexpectedly emitted proxy flags:\n%s", missingCurl)
+	}
+
+	// Other export languages omit proxies even when explicit/default proxy applies.
+	for _, format := range []string{"python", "fetch", "http"} {
+		for _, opt := range []string{"", itoa(expProxy.ID)} {
+			out := export(format, opt)
+			if strings.Contains(out, "127.0.0.1:8080") || strings.Contains(out, "127.0.0.1:1080") || strings.Contains(out, "defpass") {
+				t.Fatalf("%s (%q) unexpectedly included proxy:\n%s", format, opt, out)
+			}
+		}
+	}
+
+	// Clearing default proxy + env proxy emits nothing for inherit.
+	if code := call(t, c, "PUT", ts.URL+"/api/proxies/default", map[string]any{"id": nil}, nil); code != 200 {
+		t.Fatalf("clear default = %d", code)
+	}
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:9999")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
+	envCurl := export("curl", "")
+	if strings.Contains(envCurl, " -x ") || strings.Contains(envCurl, " -U ") || strings.Contains(envCurl, "9999") {
+		t.Fatalf("env-only curl unexpectedly emitted proxy:\n%s", envCurl)
+	}
+
+	// Round-trip: importing exported cURL maps -x back to the matching saved proxy.
+	var imp importOutput
+	if code := call(t, c, "POST", ts.URL+"/api/import", map[string]any{"content": defCurl}, &imp); code != 200 {
+		t.Fatalf("import defCurl = %d", code)
+	}
+	if imp.Kind != "curl" || imp.Request == nil || imp.Request.Options.Proxy != itoa(defProxy.ID) {
+		t.Fatalf("import defCurl result = %+v, want options.proxy=%q", imp, itoa(defProxy.ID))
+	}
+
+	// /api/import/curl with --proxy also maps to matching saved proxy.
+	var impDirect importOutput
+	if code := call(t, c, "POST", ts.URL+"/api/import/curl", map[string]any{
+		"content": "curl --proxy socks5h://127.0.0.1:1080 https://api.example.com/items",
+	}, &impDirect); code != 200 {
+		t.Fatalf("import/curl = %d", code)
+	}
+	if impDirect.Request == nil || impDirect.Request.Options.Proxy != itoa(expProxy.ID) {
+		t.Fatalf("import/curl result = %+v, want options.proxy=%q", impDirect, itoa(expProxy.ID))
+	}
+
+	// Unknown -x URL is ignored and never creates a proxy.
+	var impUnknown importOutput
+	if code := call(t, c, "POST", ts.URL+"/api/import", map[string]any{
+		"content": "curl -x http://unknown.local:3128 https://api.example.com/items",
+	}, &impUnknown); code != 200 {
+		t.Fatalf("import unknown proxy = %d", code)
+	}
+	if impUnknown.Request == nil || impUnknown.Request.Options.Proxy != "" {
+		t.Fatalf("import unknown proxy options.proxy = %+v, want empty", impUnknown.Request)
+	}
+	var proxies []store.Proxy
+	call(t, c, "GET", ts.URL+"/api/proxies", nil, &proxies)
+	if len(proxies) != 2 {
+		t.Fatalf("proxies count = %d, want 2 (import must not create proxies)", len(proxies))
+	}
+}
