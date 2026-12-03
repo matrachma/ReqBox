@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -592,6 +593,51 @@ func TestExecutePerRequestProxy(t *testing.T) {
 	call(t, c, "GET", ts.URL+"/api/history/"+itoa(hist[6].ID), nil, &entry)
 	if entry.Proxy != "Burp" || entry.Request.Options.Proxy != itoa(burp.ID) {
 		t.Fatalf("history entry = proxy:%q options.proxy:%q", entry.Proxy, entry.Request.Options.Proxy)
+	}
+}
+
+func TestExecuteSOCKS5InBandError(t *testing.T) {
+	// TCP listener that immediately responds with an invalid SOCKS version.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte{0x04, 0x00})
+			c.Close()
+		}
+	}()
+
+	ts, c := newTestServer(t, "")
+	var p store.Proxy
+	if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
+		"name":     "SSH Tunnel",
+		"url":      "socks5h://" + ln.Addr().String(),
+		"username": "u",
+		"password": "p",
+	}, &p); code != 201 {
+		t.Fatalf("create proxy = %d", code)
+	}
+
+	var out executeOutput
+	code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     "http://internal.example.onion/status",
+			"options": map[string]any{"proxy": itoa(p.ID)},
+		},
+	}, &out)
+	if code != 200 || out.Response != nil || !strings.Contains(out.Error, "SOCKS5") {
+		t.Fatalf("expected HTTP 200 in-band SOCKS5 error, got code=%d out=%+v", code, out)
+	}
+	if out.Proxy != "SSH Tunnel" || out.HistoryID == 0 {
+		t.Fatalf("expected proxy label and historyId, got out=%+v", out)
 	}
 }
 
