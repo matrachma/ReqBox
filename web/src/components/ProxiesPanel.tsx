@@ -3,10 +3,40 @@ import { ArrowLeft, Eye, EyeOff, Globe, Loader2, Plus, Trash2 } from 'lucide-rea
 import { api } from '../api'
 import { confirmAction, useApp } from '../store'
 import type { Proxy, ProxyInput } from '../types'
-import { Empty } from './ui'
+import { Empty, cx } from './ui'
+
+export function ProxySelector({ className }: { className?: string }) {
+  const proxies = useApp((s) => s.proxies)
+  const defaultProxyId = useApp((s) => s.defaultProxyId)
+  const setDefaultProxy = useApp((s) => s.setDefaultProxy)
+  const active = defaultProxyId != null && proxies.some((p) => p.id === defaultProxyId)
+  return (
+    <select
+      aria-label="Default proxy"
+      title={active ? 'Default proxy (used by Inherit)' : 'No default proxy'}
+      className={cx(
+        'min-h-10 min-w-0 max-w-[25vw] sm:max-w-[180px] truncate rounded-lg border px-2 text-sm outline-none',
+        active ? 'border-accent/50 bg-accent/10 text-accent font-medium' : 'border-line bg-panel-2',
+        className,
+      )}
+      value={active ? String(defaultProxyId) : ''}
+      onChange={(e) => setDefaultProxy(e.target.value ? Number(e.target.value) : null)}
+    >
+      <option value="" className="text-fg">
+        No proxy
+      </option>
+      {proxies.map((p) => (
+        <option key={p.id} value={p.id} className="text-fg">
+          {p.name}
+        </option>
+      ))}
+    </select>
+  )
+}
 
 export default function ProxiesPanel({ onBack }: { onBack: () => void }) {
   const proxies = useApp((s) => s.proxies)
+  const defaultProxyId = useApp((s) => s.defaultProxyId)
   const refreshProxies = useApp((s) => s.refreshProxies)
   const toast = useApp((s) => s.toast)
   const [editing, setEditing] = useState<'new' | number | null>(null)
@@ -68,7 +98,14 @@ export default function ProxiesPanel({ onBack }: { onBack: () => void }) {
                 className="flex min-h-14 min-w-0 flex-1 flex-col justify-center py-2 text-left"
                 onClick={() => setEditing(p.id)}
               >
-                <span className="truncate text-sm font-medium">{p.name}</span>
+                <span className="flex items-center gap-1.5">
+                  <span className="truncate text-sm font-medium">{p.name}</span>
+                  {defaultProxyId === p.id && (
+                    <span className="shrink-0 rounded-full border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                      Default
+                    </span>
+                  )}
+                </span>
                 <span className="mono truncate text-xs text-muted">{p.url}</span>
                 {(p.username || p.hasPassword) && (
                   <span className="truncate text-[11px] text-muted/80">

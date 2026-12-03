@@ -135,12 +135,40 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func proxyToExecutorURL(p store.Proxy) (*url.URL, string) {
+	u, err := url.Parse(p.URL)
+	if err != nil {
+		return nil, fmt.Sprintf("invalid proxy URL for %q: %v", p.Name, err)
+	}
+	if p.Username != "" || p.Password != "" {
+		u.User = url.UserPassword(p.Username, p.Password)
+	}
+	return u, ""
+}
+
 func (s *Server) resolveExecutionProxy(ctx context.Context, resolved model.RequestSpec) (mode executor.ProxyMode, proxyURL *url.URL, label string, execErrMsg string, storeErr error) {
 	choice := strings.TrimSpace(resolved.Options.Proxy)
 	switch choice {
 	case "direct":
 		return executor.ProxyDirect, nil, "direct", "", nil
 	case "":
+		defID, err := s.store.DefaultProxyID(ctx)
+		if err != nil {
+			return "", nil, "", "", err
+		}
+		if defID != nil {
+			p, err := s.store.GetProxy(ctx, *defID)
+			if err == nil {
+				u, errMsg := proxyToExecutorURL(p)
+				if errMsg != "" {
+					return "", nil, p.Name, errMsg, nil
+				}
+				return executor.ProxyURL, u, p.Name, "", nil
+			}
+			if !errors.Is(err, store.ErrNotFound) {
+				return "", nil, "", "", err
+			}
+		}
 		label = "direct"
 		if u, err := executor.BuildURL(&resolved); err == nil {
 			if envURL, pErr := executor.ProxyFromEnv(&http.Request{URL: u}); pErr == nil && envURL != nil {
@@ -160,12 +188,9 @@ func (s *Server) resolveExecutionProxy(ctx context.Context, resolved model.Reque
 		if err != nil {
 			return "", nil, "", "", err
 		}
-		u, err := url.Parse(p.URL)
-		if err != nil {
-			return "", nil, p.Name, fmt.Sprintf("invalid proxy URL for %q: %v", p.Name, err), nil
-		}
-		if p.Username != "" || p.Password != "" {
-			u.User = url.UserPassword(p.Username, p.Password)
+		u, errMsg := proxyToExecutorURL(p)
+		if errMsg != "" {
+			return "", nil, p.Name, errMsg, nil
 		}
 		return executor.ProxyURL, u, p.Name, "", nil
 	}

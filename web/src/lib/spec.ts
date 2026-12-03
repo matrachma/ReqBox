@@ -49,9 +49,25 @@ export type RequestProxyInfo = {
   label: string
 }
 
+/** Label for the per-request "Inherit" option, reflecting the active global default. */
+export function inheritProxyLabel(
+  proxies: Pick<Proxy, 'id' | 'name'>[],
+  defaultProxyId: number | null | undefined,
+): string {
+  if (defaultProxyId != null) {
+    const def = proxies.find((p) => p.id === defaultProxyId)
+    if (def) return `Inherit (default: ${def.name})`
+  }
+  return 'Inherit (env)'
+}
+
 /** Resolve the per-request proxy option into a UI display descriptor. */
-export function describeRequestProxy(proxyOption: string, proxies: Pick<Proxy, 'id' | 'name'>[]): RequestProxyInfo {
-  if (!proxyOption) return { kind: 'inherit', label: 'Inherit' }
+export function describeRequestProxy(
+  proxyOption: string,
+  proxies: Pick<Proxy, 'id' | 'name'>[],
+  defaultProxyId: number | null | undefined = null,
+): RequestProxyInfo {
+  if (!proxyOption) return { kind: 'inherit', label: inheritProxyLabel(proxies, defaultProxyId) }
   if (proxyOption === 'direct') return { kind: 'direct', label: 'Direct' }
   const found = proxies.find((p) => String(p.id) === proxyOption)
   if (found) return { kind: 'proxy', label: found.name }

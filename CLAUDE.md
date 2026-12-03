@@ -32,9 +32,10 @@ Runtime config: `REQBOX_HOST` (0.0.0.0), `REQBOX_PORT` (3000), `REQBOX_DB` (./da
 **Request flow (`POST /api/execute`, `internal/server/handlers_execute.go`):**
 1. Pick the environment: the explicit `environmentId`, otherwise the active one (stored in `settings` under `active_environment_id`).
 2. `interpolate.Resolver.Spec` returns a resolved copy of the spec.
-3. `executor.Registry.Execute` dispatches by URL scheme.
-4. `extract.Apply` runs the extraction rules, and `store.SetVariables` writes the results into that environment.
-5. `store.AddHistory` logs the run and prunes to the cap in the same transaction.
+3. Resolve the effective proxy (see [ADR 0001](docs/adr/0001-layered-proxy-selection.md)): explicit `options.proxy` (`"direct"` or saved proxy ID) > global default (`settings.default_proxy_id`) > `http.ProxyFromEnvironment`. `options.proxy == ""` means *Inherit*; dangling explicit IDs fail in-band without falling back.
+4. `executor.Registry.Execute` dispatches by URL scheme.
+5. `extract.Apply` runs the extraction rules, and `store.SetVariables` writes the results into that environment.
+6. `store.AddHistory` logs the run and prunes to the cap in the same transaction.
 
 Execution failures (DNS, TLS, timeout) come back as HTTP 200 with an `error` field, not 5xx. History stores the **unresolved** spec, so `{{vars}}` survive a reload.
 

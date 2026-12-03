@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { compile, pathFromKeys, query } from './jsonpath'
 import { parseQuery, setQuery } from './url'
-import { describeRequestProxy, formatProxyMeta, normalizeSpec, syncParamsFromUrl } from './spec'
+import { describeRequestProxy, formatProxyMeta, inheritProxyLabel, normalizeSpec, syncParamsFromUrl } from './spec'
 import { bodyKind, prettyMarkup } from './format'
 import { applyTheme, parseTheme, resolveTheme, THEME_COLORS } from './theme'
 
@@ -95,15 +95,20 @@ describe('proxy labels', () => {
     expect(formatProxyMeta('Burp')).toBe('via Burp')
   })
 
-  it('resolves per-request proxy display state including missing ids', () => {
+  it('resolves per-request proxy display state including inherit default and missing ids', () => {
     const proxies = [
       { id: 1, name: 'Burp' },
       { id: 2, name: 'Corp' },
     ]
-    expect(describeRequestProxy('', proxies)).toEqual({ kind: 'inherit', label: 'Inherit' })
-    expect(describeRequestProxy('direct', proxies)).toEqual({ kind: 'direct', label: 'Direct' })
-    expect(describeRequestProxy('2', proxies)).toEqual({ kind: 'proxy', label: 'Corp' })
-    expect(describeRequestProxy('99', proxies)).toEqual({ kind: 'missing', label: 'Missing (#99)' })
+    expect(inheritProxyLabel(proxies, null)).toBe('Inherit (env)')
+    expect(inheritProxyLabel(proxies, 1)).toBe('Inherit (default: Burp)')
+    expect(inheritProxyLabel(proxies, 999)).toBe('Inherit (env)')
+
+    expect(describeRequestProxy('', proxies)).toEqual({ kind: 'inherit', label: 'Inherit (env)' })
+    expect(describeRequestProxy('', proxies, 1)).toEqual({ kind: 'inherit', label: 'Inherit (default: Burp)' })
+    expect(describeRequestProxy('direct', proxies, 1)).toEqual({ kind: 'direct', label: 'Direct' })
+    expect(describeRequestProxy('2', proxies, 1)).toEqual({ kind: 'proxy', label: 'Corp' })
+    expect(describeRequestProxy('99', proxies, 1)).toEqual({ kind: 'missing', label: 'Missing (#99)' })
   })
 })
 

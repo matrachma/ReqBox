@@ -169,3 +169,31 @@ func TestProxyPasswordPersistence(t *testing.T) {
 		t.Fatalf("after clear = %+v", p)
 	}
 }
+
+func TestDefaultProxyLifecycle(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t, 5)
+
+	p1, err := s.CreateProxy(ctx, ProxyInput{Name: "P1", URL: "http://127.0.0.1:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDefaultProxy(ctx, &p1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteProxy(ctx, p1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.GetSetting(ctx, defaultProxyKey); err != nil || v != "" {
+		t.Fatalf("default_proxy_id not cleared on delete: %q (%v)", v, err)
+	}
+
+	// Dangling default_proxy_id is treated as unset.
+	if err := s.SetSetting(ctx, defaultProxyKey, "99999"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.DefaultProxyID(ctx)
+	if err != nil || id != nil {
+		t.Fatalf("dangling DefaultProxyID = %v, %v; want nil, nil", id, err)
+	}
+}

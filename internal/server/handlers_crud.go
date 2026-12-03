@@ -382,6 +382,29 @@ func (s *Server) handleDeleteProxy(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) handleGetDefaultProxy(w http.ResponseWriter, r *http.Request) {
+	id, err := s.store.DefaultProxyID(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
+func (s *Server) handleSetDefaultProxy(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID *int64 `json:"id"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.store.SetDefaultProxy(r.Context(), in.ID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": in.ID})
+}
+
 // --- history ---
 
 func (s *Server) handleListHistory(w http.ResponseWriter, r *http.Request) {
@@ -436,6 +459,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(m, "active_environment_id")
+	delete(m, "default_proxy_id")
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -446,7 +470,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range in {
 		k = strings.TrimSpace(k)
-		if k == "" || strings.HasPrefix(k, "_") || k == "active_environment_id" || len(k) > 100 || len(v) > 64<<10 {
+		if k == "" || strings.HasPrefix(k, "_") || k == "active_environment_id" || k == "default_proxy_id" || len(k) > 100 || len(v) > 64<<10 {
 			writeError(w, http.StatusBadRequest, "invalid setting key: "+k)
 			return
 		}
