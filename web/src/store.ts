@@ -8,6 +8,7 @@ import type {
   ExecuteResult,
   ExecResponse,
   HistorySummary,
+  Proxy,
   RequestSpec,
 } from './types'
 
@@ -43,6 +44,7 @@ interface AppState {
   tree: CollectionNode[]
   envs: Environment[]
   activeEnvId: number | null
+  proxies: Proxy[]
   history: HistorySummary[]
   // editor
   draft: Draft
@@ -67,6 +69,7 @@ interface AppState {
   loadAll: () => Promise<void>
   refreshTree: () => Promise<void>
   refreshEnvs: () => Promise<void>
+  refreshProxies: () => Promise<void>
   refreshHistory: () => Promise<void>
   setActiveEnv: (id: number | null) => Promise<void>
 
@@ -100,6 +103,7 @@ export const useApp = create<AppState>()(
       tree: [],
       envs: [],
       activeEnvId: null,
+      proxies: [],
       history: [],
       draft: emptyDraft(),
       result: null,
@@ -136,7 +140,7 @@ export const useApp = create<AppState>()(
         await get().loadAll()
       },
       loadAll: async () => {
-        await Promise.all([get().refreshTree(), get().refreshEnvs(), get().refreshHistory()])
+        await Promise.all([get().refreshTree(), get().refreshEnvs(), get().refreshProxies(), get().refreshHistory()])
       },
       refreshTree: async () => {
         try {
@@ -149,6 +153,13 @@ export const useApp = create<AppState>()(
         try {
           const r = await api.environments()
           set({ envs: r.environments, activeEnvId: r.activeId })
+        } catch (e) {
+          if (!(e instanceof ApiError && e.status === 401)) get().toast(errMsg(e), 'error')
+        }
+      },
+      refreshProxies: async () => {
+        try {
+          set({ proxies: await api.proxies() })
         } catch (e) {
           if (!(e instanceof ApiError && e.status === 401)) get().toast(errMsg(e), 'error')
         }

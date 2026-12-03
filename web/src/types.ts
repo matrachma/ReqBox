@@ -188,3 +188,19 @@ export interface ImportResult {
   environments: { id: number; name: string }[]
   request?: RequestSpec
 }
+
+export interface Proxy {
+  id: number
+  name: string
+  url: string
+  username: string
+  hasPassword: boolean
+  createdAt?: string
+}
+
+export interface ProxyInput {
+  name: string
+  url: string
+  username: string
+  password?: string
+}

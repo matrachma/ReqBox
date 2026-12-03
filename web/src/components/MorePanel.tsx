@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { DatabaseBackup, Download, Info, Lock, Smartphone, Upload } from 'lucide-react'
+import { DatabaseBackup, Download, Globe, Info, Lock, Smartphone, Upload } from 'lucide-react'
 import { api } from '../api'
 import { useApp } from '../store'
+import ProxiesPanel from './ProxiesPanel'
 import { Toggle } from './ui'
 
 interface BeforeInstallPromptEvent extends Event {
@@ -18,9 +19,11 @@ window.addEventListener('beforeinstallprompt', (e) => {
 export default function MorePanel() {
   const setDialog = useApp((s) => s.setDialog)
   const pinEnabled = useApp((s) => s.pinEnabled)
+  const proxies = useApp((s) => s.proxies)
   const [secrets, setSecrets] = useState(false)
   const [version, setVersion] = useState('')
   const [canInstall, setCanInstall] = useState(!!deferredInstall)
+  const [showProxies, setShowProxies] = useState(false)
 
   useEffect(() => {
     api.health().then((h) => setVersion(h.version)).catch(() => {})
@@ -29,10 +32,25 @@ export default function MorePanel() {
     return () => window.removeEventListener('beforeinstallprompt', on)
   }, [])
 
+  if (showProxies) {
+    return <ProxiesPanel onBack={() => setShowProxies(false)} />
+  }
+
   const standalone = window.matchMedia('(display-mode: standalone)').matches
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <section className="mb-6">
+        <h3 className="label mb-2">Network</h3>
+        <div className="flex flex-col gap-2">
+          <button className="btn-outline justify-start" onClick={() => setShowProxies(true)}>
+            <Globe size={18} />
+            <span className="flex-1 text-left">Saved proxies</span>
+            <span className="text-xs text-muted">{proxies.length}</span>
+          </button>
+        </div>
+      </section>
+
       <section className="mb-6">
         <h3 className="label mb-2">Data</h3>
         <div className="flex flex-col gap-2">

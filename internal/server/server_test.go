@@ -233,3 +233,171 @@ func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestProxiesCRUD(t *testing.T) {
+	ts, c := newTestServer(t, "")
+
+	var list []store.Proxy
+	if code := call(t, c, "GET", ts.URL+"/api/proxies", nil, &list); code != 200 || len(list) != 0 {
+		t.Fatalf("initial GET /api/proxies = %d %+v", code, list)
+	}
+
+	var created store.Proxy
+	code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
+		"name":     "Burp",
+		"url":      "http://127.0.0.1:8080",
+		"username": "alice",
+		"password": "secret",
+	}, &created)
+	if code != 201 || created.ID == 0 || created.Name != "Burp" || created.URL != "http://127.0.0.1:8080" || created.Username != "alice" || !created.HasPassword {
+		t.Fatalf("POST /api/proxies = %d %+v", code, created)
+	}
+
+	resp, err := c.Get(ts.URL + "/api/proxies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /api/proxies status = %d", resp.StatusCode)
+	}
+	if strings.Contains(string(raw), "secret") || strings.Contains(string(raw), `"password"`) {
+		t.Fatalf("GET /api/proxies leaked password in %s", raw)
+	}
+	if err := json.Unmarshal(raw, &list); err != nil || len(list) != 1 || !list[0].HasPassword || list[0].ID != created.ID {
+		t.Fatalf("GET /api/proxies = %s (%v)", raw, err)
+	}
+
+	// PUT omitting password keeps stored password.
+	var updated store.Proxy
+	code = call(t, c, "PUT", ts.URL+"/api/proxies/"+itoa(created.ID), map[string]any{
+		"name":     "Burp Suite",
+		"url":      "socks5h://127.0.0.1:9050",
+		"username": "bob",
+	}, &updated)
+	if code != 200 || updated.Name != "Burp Suite" || updated.URL != "socks5h://127.0.0.1:9050" || updated.Username != "bob" || !updated.HasPassword {
+		t.Fatalf("PUT omit password = %d %+v", code, updated)
+	}
+
+	// PUT with explicit empty password clears stored password.
+	code = call(t, c, "PUT", ts.URL+"/api/proxies/"+itoa(created.ID), map[string]any{
+		"name":     "Burp Suite",
+		"url":      "socks5h://127.0.0.1:9050",
+		"username": "bob",
+		"password": "",
+	}, &updated)
+	if code != 200 || updated.HasPassword {
+		t.Fatalf("PUT clear password = %d %+v", code, updated)
+	}
+
+	// PUT missing id returns 404.
+	if code := call(t, c, "PUT", ts.URL+"/api/proxies/99999", map[string]any{
+		"name": "Missing", "url": "http://127.0.0.1:8080",
+	}, nil); code != 404 {
+		t.Fatalf("PUT missing id = %d", code)
+	}
+
+	// DELETE removes proxy and returns 404 thereafter.
+	if code := call(t, c, "DELETE", ts.URL+"/api/proxies/"+itoa(created.ID), nil, nil); code != 204 {
+		t.Fatalf("DELETE /api/proxies = %d", code)
+	}
+	if code := call(t, c, "DELETE", ts.URL+"/api/proxies/"+itoa(created.ID), nil, nil); code != 404 {
+		t.Fatalf("DELETE missing = %d", code)
+	}
+	call(t, c, "GET", ts.URL+"/api/proxies", nil, &list)
+	if len(list) != 0 {
+		t.Fatalf("expected empty list after delete, got %+v", list)
+	}
+}
+
+func TestProxiesValidationAndSecurity(t *testing.T) {
+	ts, c := newTestServer(t, "")
+
+	badCases := []struct {
+		name    string
+		payload map[string]any
+		wantSub string
+	}{
+		{"empty name", map[string]any{"name": "   ", "url": "http://127.0.0.1:8080"}, "name"},
+		{"empty url", map[string]any{"name": "p", "url": ""}, "URL"},
+		{"bad scheme", map[string]any{"name": "p", "url": "ftp://127.0.0.1:21"}, "scheme"},
+		{"missing scheme", map[string]any{"name": "p", "url": "127.0.0.1:8080"}, "scheme"},
+		{"missing host", map[string]any{"name": "p", "url": "http://:8080"}, "host"},
+		{"missing port", map[string]any{"name": "p", "url": "https://proxy.local"}, "port"},
+		{"userinfo in url", map[string]any{"name": "p", "url": "http://u:p@127.0.0.1:8080"}, "username"},
+	}
+
+	for _, tc := range badCases {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		code := call(t, c, "POST", ts.URL+"/api/proxies", tc.payload, &errBody)
+		if code != 400 {
+			t.Fatalf("%s: expected 400, got %d (%+v)", tc.name, code, errBody)
+		}
+		if !strings.Contains(strings.ToLower(errBody.Error), strings.ToLower(tc.wantSub)) {
+			t.Fatalf("%s: error %q missing %q", tc.name, errBody.Error, tc.wantSub)
+		}
+	}
+
+	// All four schemes succeed.
+	var firstID int64
+	for _, u := range []string{"http://127.0.0.1:8080", "https://proxy.local:8443", "socks5://127.0.0.1:1080", "socks5h://[::1]:1080"} {
+		var p store.Proxy
+		if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{"name": u, "url": u}, &p); code != 201 {
+			t.Fatalf("create %s = %d", u, code)
+		}
+		if firstID == 0 {
+			firstID = p.ID
+		}
+	}
+
+	// Validation also runs on PUT.
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	if code := call(t, c, "PUT", ts.URL+"/api/proxies/"+itoa(firstID), map[string]any{
+		"name": "p", "url": "http://u@127.0.0.1:8080",
+	}, &errBody); code != 400 || !strings.Contains(errBody.Error, "username") {
+		t.Fatalf("PUT invalid = %d %+v", code, errBody)
+	}
+
+	// Origin and Content-Type guards apply to /api/proxies.
+	req, _ := http.NewRequest("POST", ts.URL+"/api/proxies", strings.NewReader(`{"name":"x","url":"http://127.0.0.1:8080"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://evil.example")
+	resp, _ := c.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("cross-origin = %d", resp.StatusCode)
+	}
+	req, _ = http.NewRequest("POST", ts.URL+"/api/proxies", strings.NewReader(`{"name":"x","url":"http://127.0.0.1:8080"}`))
+	req.Header.Set("Content-Type", "text/plain")
+	resp, _ = c.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != 415 {
+		t.Fatalf("text/plain = %d", resp.StatusCode)
+	}
+
+	// PIN auth protects all /api/proxies endpoints.
+	tsPin, cPin := newTestServer(t, "1234")
+	if code := call(t, cPin, "GET", tsPin.URL+"/api/proxies", nil, nil); code != 401 {
+		t.Fatalf("unauthed GET = %d", code)
+	}
+	if code := call(t, cPin, "POST", tsPin.URL+"/api/proxies", map[string]any{"name": "p", "url": "http://127.0.0.1:8080"}, nil); code != 401 {
+		t.Fatalf("unauthed POST = %d", code)
+	}
+	if code := call(t, cPin, "PUT", tsPin.URL+"/api/proxies/1", map[string]any{"name": "p", "url": "http://127.0.0.1:8080"}, nil); code != 401 {
+		t.Fatalf("unauthed PUT = %d", code)
+	}
+	if code := call(t, cPin, "DELETE", tsPin.URL+"/api/proxies/1", nil, nil); code != 401 {
+		t.Fatalf("unauthed DELETE = %d", code)
+	}
+	if code := call(t, cPin, "POST", tsPin.URL+"/api/auth/login", map[string]string{"pin": "1234"}, nil); code != 200 {
+		t.Fatalf("login = %d", code)
+	}
+	if code := call(t, cPin, "GET", tsPin.URL+"/api/proxies", nil, nil); code != 200 {
+		t.Fatalf("authed GET = %d", code)
+	}
+}
