@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { compile, pathFromKeys, query } from './jsonpath'
 import { parseQuery, setQuery } from './url'
-import { normalizeSpec, syncParamsFromUrl } from './spec'
+import { describeRequestProxy, formatProxyMeta, normalizeSpec, syncParamsFromUrl } from './spec'
 import { bodyKind, prettyMarkup } from './format'
 import { applyTheme, parseTheme, resolveTheme, THEME_COLORS } from './theme'
 
@@ -77,6 +77,33 @@ describe('url params sync', () => {
     expect(s.method).toBe('POST')
     expect(s.params).toHaveLength(1)
     expect(s.options.verifySSL).toBe(true)
+    expect(s.options.proxy).toBe('')
+  })
+  it('defaults options.proxy to empty string and preserves explicit choices', () => {
+    expect(normalizeSpec({ options: { timeoutMs: 5000, followRedirects: false, verifySSL: true } as never }).options.proxy).toBe('')
+    expect(normalizeSpec({ options: { timeoutMs: 5000, followRedirects: true, verifySSL: true, proxy: 'direct' } }).options.proxy).toBe('direct')
+    expect(normalizeSpec({ options: { timeoutMs: 5000, followRedirects: true, verifySSL: true, proxy: '7' } }).options.proxy).toBe('7')
+  })
+})
+
+describe('proxy labels', () => {
+  it('formats response and history proxy metadata', () => {
+    expect(formatProxyMeta(undefined)).toBe('')
+    expect(formatProxyMeta('')).toBe('')
+    expect(formatProxyMeta('direct')).toBe('direct')
+    expect(formatProxyMeta('env')).toBe('env')
+    expect(formatProxyMeta('Burp')).toBe('via Burp')
+  })
+
+  it('resolves per-request proxy display state including missing ids', () => {
+    const proxies = [
+      { id: 1, name: 'Burp' },
+      { id: 2, name: 'Corp' },
+    ]
+    expect(describeRequestProxy('', proxies)).toEqual({ kind: 'inherit', label: 'Inherit' })
+    expect(describeRequestProxy('direct', proxies)).toEqual({ kind: 'direct', label: 'Direct' })
+    expect(describeRequestProxy('2', proxies)).toEqual({ kind: 'proxy', label: 'Corp' })
+    expect(describeRequestProxy('99', proxies)).toEqual({ kind: 'missing', label: 'Missing (#99)' })
   })
 })
 

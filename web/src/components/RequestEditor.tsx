@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Code2, Eye, EyeOff, FilePlus2, Paperclip, Plus, Save, Trash2, Wand2 } from 'lucide-react'
 import type { Auth, BodyMode, Extraction, MultipartField, RequestSpec } from '../types'
 import { setQuery } from '../lib/url'
+import { describeRequestProxy } from '../lib/spec'
 import { tryParseJSON } from '../lib/format'
 import { isDirty, useApp } from '../store'
 import KeyValueEditor from './KeyValueEditor'
@@ -364,13 +365,18 @@ function ExtractTab() {
 
 function SettingsTab() {
   const [spec, update] = useSpec()
+  const proxies = useApp((s) => s.proxies)
   const o = spec.options
+  const proxyInfo = describeRequestProxy(o.proxy, proxies)
   const set = (p: Partial<RequestSpec['options']>) => update((s) => ({ ...s, options: { ...s.options, ...p } }))
   return (
-    <div className="flex max-w-md flex-col gap-2">
+    <div className="flex max-w-md flex-col gap-3">
       <div>
-        <label className="label">Timeout (ms)</label>
+        <label className="label" htmlFor="req-timeout">
+          Timeout (ms)
+        </label>
         <input
+          id="req-timeout"
           className="field mono"
           type="number"
           inputMode="numeric"
@@ -379,6 +385,33 @@ function SettingsTab() {
           value={o.timeoutMs}
           onChange={(e) => set({ timeoutMs: Math.max(0, parseInt(e.target.value || '0', 10)) })}
         />
+      </div>
+      <div>
+        <label className="label" htmlFor="req-proxy">
+          Proxy
+        </label>
+        <select
+          id="req-proxy"
+          className="field"
+          value={o.proxy}
+          onChange={(e) => set({ proxy: e.target.value })}
+        >
+          <option value="">Inherit (env)</option>
+          <option value="direct">Direct</option>
+          {proxies.map((p) => (
+            <option key={p.id} value={String(p.id)}>
+              {p.name}
+            </option>
+          ))}
+          {proxyInfo.kind === 'missing' && (
+            <option value={o.proxy}>{proxyInfo.label}</option>
+          )}
+        </select>
+        {proxyInfo.kind === 'missing' && (
+          <p className="mt-1 text-xs text-danger">
+            Saved proxy #{o.proxy} no longer exists. Choose another proxy, Direct, or Inherit.
+          </p>
+        )}
       </div>
       <Toggle checked={o.followRedirects} onChange={(followRedirects) => set({ followRedirects })} label="Follow redirects (max 10)" />
       <Toggle checked={o.verifySSL} onChange={(verifySSL) => set({ verifySSL })} label="Verify SSL certificates" />

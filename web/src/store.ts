@@ -219,6 +219,7 @@ export const useApp = create<AppState>()(
             result: {
               response,
               error: h.error || undefined,
+              proxy: h.proxy || undefined,
               resolvedUrl: h.url,
               unresolved: [],
               extracted: [],

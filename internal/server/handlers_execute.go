@@ -3,7 +3,12 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -27,6 +32,7 @@ type executeInput struct {
 type executeOutput struct {
 	Response      *executor.Response `json:"response"`
 	Error         string             `json:"error,omitempty"`
+	Proxy         string             `json:"proxy,omitempty"`
 	ResolvedURL   string             `json:"resolvedUrl"`
 	Unresolved    []string           `json:"unresolved"`
 	Extracted     []extract.Result   `json:"extracted"`
@@ -69,21 +75,38 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 	resolver := interpolate.New(env.VarMap())
 	resolved := resolver.Spec(in.Request)
+	proxyMode, proxyURL, proxyLabel, proxyErr, err := s.resolveExecutionProxy(ctx, resolved)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
 	out := executeOutput{
+		Proxy:       proxyLabel,
 		ResolvedURL: executor.NormalizeURL(resolved.URL),
 		Unresolved:  resolver.Unresolved(in.Request.URL),
 		Extracted:   []extract.Result{},
 	}
 
 	start := time.Now()
-	resp, execErr := s.executors.Execute(ctx, &executor.Request{Spec: resolved})
-	if execErr != nil {
-		out.Error = execErr.Error()
+	var resp *executor.Response
+	if proxyErr != "" {
+		out.Error = proxyErr
 	} else {
-		out.Response = resp
-		if len(in.Request.Extractions) > 0 {
-			out.Extracted = extract.Apply(in.Request.Extractions, resp)
-			s.applyExtractions(ctx, env, &out)
+		var execErr error
+		resp, execErr = s.executors.Execute(ctx, &executor.Request{
+			Spec:      resolved,
+			ProxyMode: proxyMode,
+			ProxyURL:  proxyURL,
+		})
+		if execErr != nil {
+			out.Error = execErr.Error()
+		} else {
+			out.Response = resp
+			if len(in.Request.Extractions) > 0 {
+				out.Extracted = extract.Apply(in.Request.Extractions, resp)
+				s.applyExtractions(ctx, env, &out)
+			}
 		}
 	}
 
@@ -94,6 +117,7 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 			URL:       out.ResolvedURL,
 			Request:   in.Request,
 			Error:     out.Error,
+			Proxy:     out.Proxy,
 		}
 		if resp != nil {
 			h.Status = resp.Status
@@ -109,6 +133,42 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) resolveExecutionProxy(ctx context.Context, resolved model.RequestSpec) (mode executor.ProxyMode, proxyURL *url.URL, label string, execErrMsg string, storeErr error) {
+	choice := strings.TrimSpace(resolved.Options.Proxy)
+	switch choice {
+	case "direct":
+		return executor.ProxyDirect, nil, "direct", "", nil
+	case "":
+		label = "direct"
+		if u, err := executor.BuildURL(&resolved); err == nil {
+			if envURL, pErr := executor.ProxyFromEnv(&http.Request{URL: u}); pErr == nil && envURL != nil {
+				label = "env"
+			}
+		}
+		return executor.ProxyEnv, nil, label, "", nil
+	default:
+		id, err := strconv.ParseInt(choice, 10, 64)
+		if err != nil || id <= 0 {
+			return "", nil, "", fmt.Sprintf("selected proxy %q was not found", choice), nil
+		}
+		p, err := s.store.GetProxy(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", nil, "", fmt.Sprintf("selected proxy %q no longer exists", choice), nil
+		}
+		if err != nil {
+			return "", nil, "", "", err
+		}
+		u, err := url.Parse(p.URL)
+		if err != nil {
+			return "", nil, p.Name, fmt.Sprintf("invalid proxy URL for %q: %v", p.Name, err), nil
+		}
+		if p.Username != "" || p.Password != "" {
+			u.User = url.UserPassword(p.Username, p.Password)
+		}
+		return executor.ProxyURL, u, p.Name, "", nil
+	}
 }
 
 func (s *Server) applyExtractions(ctx context.Context, env *store.Environment, out *executeOutput) {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -399,5 +400,196 @@ func TestProxiesValidationAndSecurity(t *testing.T) {
 	}
 	if code := call(t, cPin, "GET", tsPin.URL+"/api/proxies", nil, nil); code != 200 {
 		t.Fatalf("authed GET = %d", code)
+	}
+}
+
+func TestExecutePerRequestProxy(t *testing.T) {
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		io.WriteString(w, "ok:"+r.URL.Path)
+	}))
+	defer target.Close()
+
+	type proxyRecord struct {
+		uri  string
+		auth string
+	}
+	var recorded []proxyRecord
+	rejectAuth := false
+	fakeProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorded = append(recorded, proxyRecord{
+			uri:  r.RequestURI,
+			auth: r.Header.Get("Proxy-Authorization"),
+		})
+		if rejectAuth {
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		dest := r.RequestURI
+		if r.URL.Host == "remote.example.test" {
+			dest = target.URL + r.URL.RequestURI()
+		}
+		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, dest, r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		resp, err := http.DefaultTransport.RoundTrip(outReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+		io.Copy(w, resp.Body)
+	}))
+	defer fakeProxy.Close()
+
+	ts, c := newTestServer(t, "")
+
+	// Create saved proxy with credentials.
+	var burp store.Proxy
+	if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
+		"name":     "Burp",
+		"url":      fakeProxy.URL,
+		"username": "u1",
+		"password": "p1",
+	}, &burp); code != 201 {
+		t.Fatalf("create proxy = %d", code)
+	}
+
+	// 1. Explicit saved proxy relays request with credentials and records proxy label.
+	var out executeOutput
+	code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     target.URL + "/explicit",
+			"options": map[string]any{"proxy": itoa(burp.ID)},
+		},
+	}, &out)
+	if code != 200 || out.Error != "" || out.Response == nil || out.Response.Body != "ok:/explicit" {
+		t.Fatalf("explicit execute = %d %+v", code, out)
+	}
+	if out.Proxy != "Burp" {
+		t.Fatalf("explicit out.Proxy = %q, want Burp", out.Proxy)
+	}
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("u1:p1"))
+	if len(recorded) != 1 || recorded[0].auth != wantAuth {
+		t.Fatalf("recorded proxy calls = %+v, want auth %q", recorded, wantAuth)
+	}
+
+	// 2. 407 from proxy yields in-band error (HTTP 200) and is logged to history.
+	rejectAuth = true
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     target.URL + "/auth-fail",
+			"options": map[string]any{"proxy": itoa(burp.ID)},
+		},
+	}, &out); code != 200 || out.Error == "" || out.Response != nil || out.Proxy != "Burp" {
+		t.Fatalf("407 execute = %d %+v", code, out)
+	}
+	rejectAuth = false
+
+	// 3. Inherit ("") falls back to env proxy when HTTP_PROXY matches target URL.
+	t.Setenv("HTTP_PROXY", fakeProxy.URL)
+	t.Setenv("NO_PROXY", "")
+	beforeRecorded := len(recorded)
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     "http://remote.example.test/inherit-env",
+			"options": map[string]any{"proxy": ""},
+		},
+	}, &out); code != 200 || out.Error != "" || out.Response == nil || out.Response.Body != "ok:/inherit-env" {
+		t.Fatalf("inherit env execute = %d %+v", code, out)
+	}
+	if out.Proxy != "env" || len(recorded) != beforeRecorded+1 {
+		t.Fatalf("inherit env out.Proxy=%q recorded=%d->%d", out.Proxy, beforeRecorded, len(recorded))
+	}
+
+	// 4. Legacy spec with NO options.proxy behaves as Inherit.
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method": "GET",
+			"url":    "http://remote.example.test/legacy",
+		},
+	}, &out); code != 200 || out.Error != "" || out.Response == nil || out.Response.Body != "ok:/legacy" {
+		t.Fatalf("legacy execute = %d %+v", code, out)
+	}
+	if out.Proxy != "env" || len(recorded) != beforeRecorded+2 {
+		t.Fatalf("legacy out.Proxy=%q recorded=%d->%d", out.Proxy, beforeRecorded+1, len(recorded))
+	}
+
+	// 5. Direct bypasses env proxy and sets label to "direct".
+	beforeTarget := targetHits
+	beforeRecorded = len(recorded)
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     target.URL + "/direct",
+			"options": map[string]any{"proxy": "direct"},
+		},
+	}, &out); code != 200 || out.Error != "" || out.Response == nil || out.Response.Body != "ok:/direct" {
+		t.Fatalf("direct execute = %d %+v", code, out)
+	}
+	if out.Proxy != "direct" || targetHits != beforeTarget+1 || len(recorded) != beforeRecorded {
+		t.Fatalf("direct out.Proxy=%q targetHits=%d recorded=%d->%d", out.Proxy, targetHits, beforeRecorded, len(recorded))
+	}
+
+	// Also when Inherit does not match an env proxy (e.g. loopback), label is "direct".
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method": "GET",
+			"url":    target.URL + "/inherit-direct",
+		},
+	}, &out); code != 200 || out.Error != "" || out.Proxy != "direct" {
+		t.Fatalf("inherit direct = %d %+v", code, out)
+	}
+
+	// 6. Deleted pinned proxy gives in-band error naming it and logs to history.
+	if code := call(t, c, "DELETE", ts.URL+"/api/proxies/"+itoa(burp.ID), nil, nil); code != 204 {
+		t.Fatalf("delete proxy = %d", code)
+	}
+	beforeTarget = targetHits
+	beforeRecorded = len(recorded)
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     target.URL + "/dangling",
+			"options": map[string]any{"proxy": itoa(burp.ID)},
+		},
+	}, &out); code != 200 || out.Response != nil || !strings.Contains(out.Error, itoa(burp.ID)) {
+		t.Fatalf("dangling proxy execute = %d %+v", code, out)
+	}
+	if targetHits != beforeTarget || len(recorded) != beforeRecorded || out.HistoryID == 0 {
+		t.Fatalf("dangling proxy must not dial or fallback and must log history: targetHits=%d recorded=%d historyId=%d",
+			targetHits, len(recorded), out.HistoryID)
+	}
+
+	// 7. History list and detail carry proxy labels and unresolved options.proxy.
+	var hist []store.HistorySummary
+	call(t, c, "GET", ts.URL+"/api/history", nil, &hist)
+	if len(hist) != 7 {
+		t.Fatalf("history len = %d, want 7 (%+v)", len(hist), hist)
+	}
+	// Newest first: dangling (""), inherit-direct ("direct"), direct ("direct"), legacy ("env"), inherit-env ("env"), auth-fail ("Burp"), explicit ("Burp").
+	wantLabels := []string{"", "direct", "direct", "env", "env", "Burp", "Burp"}
+	for i, w := range wantLabels {
+		if hist[i].Proxy != w {
+			t.Errorf("hist[%d].Proxy = %q, want %q (url=%s)", i, hist[i].Proxy, w, hist[i].URL)
+		}
+	}
+	var entry store.HistoryEntry
+	call(t, c, "GET", ts.URL+"/api/history/"+itoa(hist[6].ID), nil, &entry)
+	if entry.Proxy != "Burp" || entry.Request.Options.Proxy != itoa(burp.ID) {
+		t.Fatalf("history entry = proxy:%q options.proxy:%q", entry.Proxy, entry.Request.Options.Proxy)
 	}
 }

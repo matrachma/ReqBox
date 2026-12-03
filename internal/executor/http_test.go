@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -152,5 +153,110 @@ func TestNormalizeURL(t *testing.T) {
 		if got := NormalizeURL(in); got != want {
 			t.Errorf("NormalizeURL(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestExecuteProxyModes(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "target-ok:"+r.URL.Path)
+	}))
+	defer target.Close()
+
+	var seenProxyAuth string
+	var proxyHits int
+	reject407 := false
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits++
+		seenProxyAuth = r.Header.Get("Proxy-Authorization")
+		if reject407 {
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		dest := r.RequestURI
+		if r.URL.Host == "proxy-target.test" {
+			dest = target.URL + r.URL.RequestURI()
+		}
+		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, dest, r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		resp, err := http.DefaultTransport.RoundTrip(outReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+		io.Copy(w, resp.Body)
+	}))
+	defer proxy.Close()
+
+	reg := NewRegistry()
+	reg.Register(NewHTTPExecutor(nil))
+
+	proxyU, _ := url.Parse(proxy.URL)
+	proxyU.User = url.UserPassword("alice", "s3cr3t")
+
+	// Explicit ProxyURL sends credentials and relays through proxy.
+	resp, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL+"/hello"),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyU,
+	})
+	if err != nil {
+		t.Fatalf("explicit proxy: %v", err)
+	}
+	if resp.Body != "target-ok:/hello" || proxyHits != 1 {
+		t.Fatalf("unexpected response/hits: body=%q hits=%d", resp.Body, proxyHits)
+	}
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:s3cr3t"))
+	if seenProxyAuth != wantAuth {
+		t.Fatalf("Proxy-Authorization = %q, want %q", seenProxyAuth, wantAuth)
+	}
+
+	// 407 from proxy is returned as an error.
+	reject407 = true
+	if _, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL+"/hello"),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyU,
+	}); err == nil || !strings.Contains(err.Error(), "407") {
+		t.Fatalf("expected 407 error, got %v", err)
+	}
+	reject407 = false
+
+	// Direct bypasses HTTP_PROXY env var; Env uses HTTP_PROXY (non-loopback target).
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	before := proxyHits
+	resp, err = reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL+"/direct"),
+		ProxyMode: ProxyDirect,
+	})
+	if err != nil {
+		t.Fatalf("direct: %v", err)
+	}
+	if resp.Body != "target-ok:/direct" || proxyHits != before {
+		t.Fatalf("direct should bypass env proxy: hits %d -> %d", before, proxyHits)
+	}
+	// Also verify Direct bypasses HTTP_PROXY even for a non-loopback host.
+	_, _ = reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", "http://proxy-target.test/direct"),
+		ProxyMode: ProxyDirect,
+	})
+	if proxyHits != before {
+		t.Fatalf("direct non-loopback hit env proxy: hits %d -> %d", before, proxyHits)
+	}
+
+	resp, err = reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", "http://proxy-target.test/env"),
+		ProxyMode: ProxyEnv,
+	})
+	if err != nil {
+		t.Fatalf("env: %v", err)
+	}
+	if resp.Body != "target-ok:/env" || proxyHits != before+1 {
+		t.Fatalf("env should hit proxy: body=%q hits %d -> %d", resp.Body, before, proxyHits)
 	}
 }
