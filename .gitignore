@@ -1,0 +1,18 @@
+# binaries
+/reqbox
+/reqbox.exe
+/dist/
+
+# runtime data
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# frontend build output (embedded at build time)
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep
+
+node_modules/
+*.tsbuildinfo
+.DS_Store

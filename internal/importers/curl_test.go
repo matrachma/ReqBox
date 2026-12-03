@@ -1,0 +1,106 @@
+package importers
+
+import (
+	"testing"
+
+	"github.com/matrachma/reqbox/internal/model"
+)
+
+func TestParseCurlChromeStyle(t *testing.T) {
+	cmd := `curl 'https://api.example.com/v1/users?page=2' \
+  -H 'accept: application/json' \
+  -H 'authorization: Bearer abc123' \
+  -H 'content-type: application/json' \
+  --data-raw '{"name":"Ann","tags":["a","b"]}' \
+  --compressed`
+	s, err := ParseCurl(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Method != "POST" || s.URL != "https://api.example.com/v1/users?page=2" {
+		t.Errorf("method/url = %s %s", s.Method, s.URL)
+	}
+	if s.Body.Mode != model.BodyJSON || s.Body.Raw != `{"name":"Ann","tags":["a","b"]}` {
+		t.Errorf("body = %+v", s.Body)
+	}
+	if s.Auth.Type != model.AuthBearer || s.Auth.Token != "abc123" {
+		t.Errorf("auth = %+v", s.Auth)
+	}
+	if len(s.Headers) != 1 || s.Headers[0].Key != "accept" {
+		t.Errorf("headers = %+v", s.Headers)
+	}
+}
+
+func TestParseCurlFlags(t *testing.T) {
+	cases := []struct {
+		name  string
+		cmd   string
+		check func(t *testing.T, s model.RequestSpec)
+	}{
+		{"get with -G", `curl -G https://x.io/search -d q=hello -d "lang=en"`, func(t *testing.T, s model.RequestSpec) {
+			if s.Method != "GET" || s.URL != "https://x.io/search?q=hello&lang=en" || s.Body.Mode != model.BodyNone {
+				t.Errorf("got %s %s %+v", s.Method, s.URL, s.Body)
+			}
+		}},
+		{"form data", `curl -X PUT -d 'a=1&b=two%20words' http://x.io`, func(t *testing.T, s model.RequestSpec) {
+			if s.Method != "PUT" || s.Body.Mode != model.BodyForm || len(s.Body.Form) != 2 || s.Body.Form[1].Value != "two words" {
+				t.Errorf("got %s %+v", s.Method, s.Body)
+			}
+		}},
+		{"multipart", `curl -F name=box -F 'file=@/tmp/photo.png;type=image/png' https://x.io/up`, func(t *testing.T, s model.RequestSpec) {
+			mp := s.Body.Multipart
+			if s.Method != "POST" || s.Body.Mode != model.BodyMultipart || len(mp) != 2 ||
+				mp[1].Type != "file" || mp[1].FileName != "photo.png" || mp[1].ContentType != "image/png" {
+				t.Errorf("got %+v", s.Body)
+			}
+		}},
+		{"basic auth insecure combined flags", `curl -sSLk -u admin:s3cret -XDELETE "https://x.io/items/1"`, func(t *testing.T, s model.RequestSpec) {
+			if s.Method != "DELETE" || s.Auth.Type != model.AuthBasic || s.Auth.Username != "admin" || s.Auth.Password != "s3cret" ||
+				s.Options.VerifySSL || !s.Options.FollowRedirects {
+				t.Errorf("got %+v %+v %+v", s.Method, s.Auth, s.Options)
+			}
+		}},
+		{"head", `curl -I example.com`, func(t *testing.T, s model.RequestSpec) {
+			if s.Method != "HEAD" || s.URL != "example.com" {
+				t.Errorf("got %s %s", s.Method, s.URL)
+			}
+		}},
+		{"raw text body", `curl https://x.io -H "Content-Type: text/xml" --data-binary "<a>1</a>"`, func(t *testing.T, s model.RequestSpec) {
+			if s.Body.Mode != model.BodyRaw || s.Body.ContentType != "text/xml" || s.Body.Raw != "<a>1</a>" || len(s.Headers) != 0 {
+				t.Errorf("got %+v headers=%+v", s.Body, s.Headers)
+			}
+		}},
+		{"ansi-c quoting and escapes", `curl $'https://x.io/a' -H "X-Q: say \"hi\"" -d $'{"n":"line\\nbreak"}'`, func(t *testing.T, s model.RequestSpec) {
+			if s.URL != "https://x.io/a" || s.Headers[0].Value != `say "hi"` || s.Body.Raw != `{"n":"line\nbreak"}` {
+				t.Errorf("got url=%s headers=%+v body=%q", s.URL, s.Headers, s.Body.Raw)
+			}
+		}},
+		{"long flags with =", `curl --request=PATCH --url=https://x.io/p --header='X-A: 1' --json '{"a":1}'`, func(t *testing.T, s model.RequestSpec) {
+			if s.Method != "PATCH" || s.URL != "https://x.io/p" || s.Body.Mode != model.BodyJSON {
+				t.Errorf("got %s %s %+v", s.Method, s.URL, s.Body)
+			}
+		}},
+		{"max-time", `curl -m 2.5 https://x.io`, func(t *testing.T, s model.RequestSpec) {
+			if s.Options.TimeoutMs != 2500 {
+				t.Errorf("timeout = %d", s.Options.TimeoutMs)
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, err := ParseCurl(c.cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.check(t, s)
+		})
+	}
+}
+
+func TestParseCurlErrors(t *testing.T) {
+	for _, bad := range []string{"", "curl", "curl -H 'unterminated", "wget http://x"} {
+		if _, err := ParseCurl(bad); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
+}
