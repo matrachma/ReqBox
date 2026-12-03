@@ -4,11 +4,16 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/matrachma/reqbox/internal/model"
@@ -258,5 +263,503 @@ func TestExecuteProxyModes(t *testing.T) {
 	}
 	if resp.Body != "target-ok:/env" || proxyHits != before+1 {
 		t.Fatalf("env should hit proxy: body=%q hits %d -> %d", resp.Body, before, proxyHits)
+	}
+}
+
+type socks5Record struct {
+	methods  []byte
+	username string
+	password string
+	atyp     byte
+	dstAddr  string
+	dstPort  uint16
+}
+
+type fakeSOCKS5Server struct {
+	ln           net.Listener
+	mu           sync.Mutex
+	records      []socks5Record
+	requireUser  string
+	requirePass  string
+	connectReply byte
+	badGreeting  bool
+	dialOverride string
+}
+
+func startFakeSOCKS5Server(t *testing.T) *fakeSOCKS5Server {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen fake socks5: %v", err)
+	}
+	s := &fakeSOCKS5Server{ln: ln}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go s.handle(c)
+		}
+	}()
+	return s
+}
+
+func (s *fakeSOCKS5Server) addr() string { return s.ln.Addr().String() }
+
+func (s *fakeSOCKS5Server) lastRecord() (socks5Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.records) == 0 {
+		return socks5Record{}, false
+	}
+	return s.records[len(s.records)-1], true
+}
+
+func (s *fakeSOCKS5Server) handle(c net.Conn) {
+	defer c.Close()
+
+	var hdr [2]byte
+	if _, err := io.ReadFull(c, hdr[:]); err != nil || hdr[0] != 0x05 {
+		return
+	}
+	methods := make([]byte, hdr[1])
+	if _, err := io.ReadFull(c, methods); err != nil {
+		return
+	}
+
+	s.mu.Lock()
+	reqUser, reqPass := s.requireUser, s.requirePass
+	badGreeting := s.badGreeting
+	replyCode := s.connectReply
+	dialOverride := s.dialOverride
+	s.mu.Unlock()
+
+	if badGreeting {
+		_, _ = c.Write([]byte{0x04, 0x00})
+		return
+	}
+
+	rec := socks5Record{methods: append([]byte(nil), methods...)}
+	hasMethod := func(m byte) bool {
+		for _, cand := range methods {
+			if cand == m {
+				return true
+			}
+		}
+		return false
+	}
+
+	if reqUser != "" || reqPass != "" {
+		if !hasMethod(0x02) {
+			_, _ = c.Write([]byte{0x05, 0xFF})
+			return
+		}
+		_, _ = c.Write([]byte{0x05, 0x02})
+
+		var authHdr [2]byte
+		if _, err := io.ReadFull(c, authHdr[:]); err != nil || authHdr[0] != 0x01 {
+			return
+		}
+		ubuf := make([]byte, authHdr[1])
+		if _, err := io.ReadFull(c, ubuf); err != nil {
+			return
+		}
+		var plen [1]byte
+		if _, err := io.ReadFull(c, plen[:]); err != nil {
+			return
+		}
+		pbuf := make([]byte, plen[0])
+		if _, err := io.ReadFull(c, pbuf); err != nil {
+			return
+		}
+		rec.username = string(ubuf)
+		rec.password = string(pbuf)
+		if rec.username != reqUser || rec.password != reqPass {
+			_, _ = c.Write([]byte{0x01, 0x01})
+			s.mu.Lock()
+			s.records = append(s.records, rec)
+			s.mu.Unlock()
+			return
+		}
+		_, _ = c.Write([]byte{0x01, 0x00})
+	} else {
+		if !hasMethod(0x00) {
+			_, _ = c.Write([]byte{0x05, 0xFF})
+			return
+		}
+		_, _ = c.Write([]byte{0x05, 0x00})
+	}
+
+	var reqHdr [4]byte
+	if _, err := io.ReadFull(c, reqHdr[:]); err != nil || reqHdr[0] != 0x05 || reqHdr[1] != 0x01 {
+		return
+	}
+	rec.atyp = reqHdr[3]
+	switch rec.atyp {
+	case 0x01:
+		var ip [4]byte
+		if _, err := io.ReadFull(c, ip[:]); err != nil {
+			return
+		}
+		rec.dstAddr = net.IP(ip[:]).String()
+	case 0x03:
+		var l [1]byte
+		if _, err := io.ReadFull(c, l[:]); err != nil {
+			return
+		}
+		dom := make([]byte, l[0])
+		if _, err := io.ReadFull(c, dom); err != nil {
+			return
+		}
+		rec.dstAddr = string(dom)
+	case 0x04:
+		var ip [16]byte
+		if _, err := io.ReadFull(c, ip[:]); err != nil {
+			return
+		}
+		rec.dstAddr = net.IP(ip[:]).String()
+	default:
+		return
+	}
+	var portBuf [2]byte
+	if _, err := io.ReadFull(c, portBuf[:]); err != nil {
+		return
+	}
+	rec.dstPort = binary.BigEndian.Uint16(portBuf[:])
+
+	s.mu.Lock()
+	s.records = append(s.records, rec)
+	s.mu.Unlock()
+
+	if replyCode != 0 {
+		_, _ = c.Write([]byte{0x05, replyCode, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	targetAddr := net.JoinHostPort(rec.dstAddr, strconv.Itoa(int(rec.dstPort)))
+	if dialOverride != "" {
+		targetAddr = dialOverride
+	}
+	up, err := net.Dial("tcp", targetAddr)
+	if err != nil {
+		_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer up.Close()
+
+	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0})
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := io.Copy(up, c)
+		errCh <- err
+	}()
+	go func() {
+		_, err := io.Copy(c, up)
+		errCh <- err
+	}()
+	<-errCh
+}
+
+// startFakeDNS starts a minimal UDP DNS server answering A queries with answerIP
+// (and empty NODATA for AAAA) while recording all queried domain names.
+func startFakeDNS(t *testing.T, answerIP net.IP) (*net.Resolver, *[]string) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen fake dns: %v", err)
+	}
+	t.Cleanup(func() { pc.Close() })
+
+	var mu sync.Mutex
+	var queries []string
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < 12 {
+				continue
+			}
+			pkt := buf[:n]
+			// Parse QNAME starting at byte 12.
+			pos := 12
+			var labels []string
+			for pos < n {
+				l := int(pkt[pos])
+				pos++
+				if l == 0 {
+					break
+				}
+				if pos+l > n {
+					break
+				}
+				labels = append(labels, string(pkt[pos:pos+l]))
+				pos += l
+			}
+			if pos+4 > n {
+				continue
+			}
+			qtype := binary.BigEndian.Uint16(pkt[pos : pos+2])
+			qEnd := pos + 4
+
+			mu.Lock()
+			queries = append(queries, strings.Join(labels, "."))
+			mu.Unlock()
+
+			resp := make([]byte, 0, qEnd+16)
+			resp = append(resp, pkt[:qEnd]...)
+			resp[2] = 0x81 // QR=1, RD=1
+			resp[3] = 0x80 // RA=1, RCODE=0
+			binary.BigEndian.PutUint16(resp[4:6], 1)
+			binary.BigEndian.PutUint16(resp[8:12], 0)
+			if qtype == 1 && answerIP.To4() != nil {
+				binary.BigEndian.PutUint16(resp[6:8], 1) // ANCOUNT=1
+				resp = append(resp,
+					0xC0, 0x0C, // pointer to QNAME at offset 12
+					0x00, 0x01, // TYPE A
+					0x00, 0x01, // CLASS IN
+					0x00, 0x00, 0x00, 0x3C, // TTL 60s
+					0x00, 0x04, // RDLENGTH 4
+				)
+				resp = append(resp, answerIP.To4()...)
+			} else {
+				binary.BigEndian.PutUint16(resp[6:8], 0) // ANCOUNT=0 (NODATA)
+			}
+			_, _ = pc.WriteTo(resp, addr)
+		}
+	}()
+
+	dnsAddr := pc.LocalAddr().String()
+	res := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "udp", dnsAddr)
+		},
+	}
+	return res, &queries
+}
+
+func TestExecuteSOCKS5LocalResolution(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "ok host=%s path=%s", r.Host, r.URL.Path)
+	}))
+	defer target.Close()
+
+	targetU, _ := url.Parse(target.URL)
+	_, targetPort, _ := net.SplitHostPort(targetU.Host)
+
+	socks := startFakeSOCKS5Server(t)
+	res, queries := startFakeDNS(t, net.ParseIP("127.0.0.1"))
+
+	reg := NewRegistry()
+	reg.Register(NewHTTPExecutor(res))
+
+	proxyU, _ := url.Parse("socks5://" + socks.addr())
+	resp, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", fmt.Sprintf("http://local-dns.test:%s/ping", targetPort)),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyU,
+	})
+	if err != nil {
+		t.Fatalf("socks5 execute: %v", err)
+	}
+	if resp.Body != fmt.Sprintf("ok host=local-dns.test:%s path=/ping", targetPort) {
+		t.Fatalf("unexpected body: %q", resp.Body)
+	}
+	if len(*queries) == 0 {
+		t.Fatalf("expected local DNS query for socks5://, got none")
+	}
+	rec, ok := socks.lastRecord()
+	if !ok {
+		t.Fatalf("expected SOCKS5 connection record")
+	}
+	if rec.atyp != 0x01 || rec.dstAddr != "127.0.0.1" {
+		t.Fatalf("socks5 should send resolved IPv4 ATYP=0x01 (127.0.0.1), got atyp=0x%02x dst=%q", rec.atyp, rec.dstAddr)
+	}
+}
+
+func TestExecuteSOCKS5hRemoteDNS(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "ok host=%s path=%s", r.Host, r.URL.Path)
+	}))
+	defer target.Close()
+
+	targetU, _ := url.Parse(target.URL)
+	_, targetPort, _ := net.SplitHostPort(targetU.Host)
+
+	socks := startFakeSOCKS5Server(t)
+	socks.dialOverride = targetU.Host
+
+	res, queries := startFakeDNS(t, net.ParseIP("127.0.0.1"))
+	reg := NewRegistry()
+	reg.Register(NewHTTPExecutor(res))
+
+	proxyU, _ := url.Parse("socks5h://" + socks.addr())
+	resp, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", fmt.Sprintf("http://tunnel-only.onion:%s/secret", targetPort)),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyU,
+	})
+	if err != nil {
+		t.Fatalf("socks5h execute: %v", err)
+	}
+	if resp.Body != fmt.Sprintf("ok host=tunnel-only.onion:%s path=/secret", targetPort) {
+		t.Fatalf("unexpected body: %q", resp.Body)
+	}
+	if len(*queries) != 0 {
+		t.Fatalf("socks5h must not query local DNS, got queries: %v", *queries)
+	}
+	rec, ok := socks.lastRecord()
+	if !ok {
+		t.Fatalf("expected SOCKS5 connection record")
+	}
+	if rec.atyp != 0x03 || rec.dstAddr != "tunnel-only.onion" {
+		t.Fatalf("socks5h should send domain ATYP=0x03 (tunnel-only.onion), got atyp=0x%02x dst=%q", rec.atyp, rec.dstAddr)
+	}
+
+	// IP literal targets still send IP ATYP directly without DNS lookup.
+	resp, err = reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL+"/literal"),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyU,
+	})
+	if err != nil {
+		t.Fatalf("socks5h ip literal: %v", err)
+	}
+	if !strings.Contains(resp.Body, "path=/literal") || len(*queries) != 0 {
+		t.Fatalf("unexpected ip literal result: body=%q queries=%v", resp.Body, *queries)
+	}
+	rec, _ = socks.lastRecord()
+	if rec.atyp != 0x01 || rec.dstAddr != "127.0.0.1" {
+		t.Fatalf("ip literal should send ATYP=0x01, got atyp=0x%02x dst=%q", rec.atyp, rec.dstAddr)
+	}
+
+	// HTTPS through socks5h preserves TLS handshake and ServerName.
+	tlsTarget := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "tls sni=%s host=%s", r.TLS.ServerName, r.Host)
+	}))
+	defer tlsTarget.Close()
+	tlsU, _ := url.Parse(tlsTarget.URL)
+	_, tlsPort, _ := net.SplitHostPort(tlsU.Host)
+	socks.mu.Lock()
+	socks.dialOverride = tlsU.Host
+	socks.mu.Unlock()
+
+	tlsSpec := newSpec("GET", fmt.Sprintf("https://tunnel-tls.onion:%s/", tlsPort))
+	tlsSpec.Options.VerifySSL = false
+	resp, err = reg.Execute(context.Background(), &Request{
+		Spec:      tlsSpec,
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyU,
+	})
+	if err != nil {
+		t.Fatalf("https over socks5h: %v", err)
+	}
+	if resp.Body != fmt.Sprintf("tls sni=tunnel-tls.onion host=tunnel-tls.onion:%s", tlsPort) {
+		t.Fatalf("unexpected tls body: %q", resp.Body)
+	}
+}
+
+func TestExecuteSOCKS5AuthAndErrors(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "auth-ok")
+	}))
+	defer target.Close()
+
+	socks := startFakeSOCKS5Server(t)
+	socks.mu.Lock()
+	socks.requireUser = "alice"
+	socks.requirePass = "s3cr3t"
+	socks.mu.Unlock()
+
+	reg := NewRegistry()
+	reg.Register(NewHTTPExecutor(nil))
+
+	// Valid username/password succeeds.
+	proxyAuth, _ := url.Parse("socks5://" + socks.addr())
+	proxyAuth.User = url.UserPassword("alice", "s3cr3t")
+	resp, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyAuth,
+	})
+	if err != nil {
+		t.Fatalf("socks5 valid auth: %v", err)
+	}
+	if resp.Body != "auth-ok" {
+		t.Fatalf("unexpected body: %q", resp.Body)
+	}
+	rec, _ := socks.lastRecord()
+	if rec.username != "alice" || rec.password != "s3cr3t" {
+		t.Fatalf("recorded auth = %q:%q, want alice:s3cr3t", rec.username, rec.password)
+	}
+
+	// Wrong password fails.
+	proxyBadAuth, _ := url.Parse("socks5://" + socks.addr())
+	proxyBadAuth.User = url.UserPassword("alice", "wrong")
+	if _, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyBadAuth,
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "auth") {
+		t.Fatalf("expected auth error for bad password, got %v", err)
+	}
+
+	// Missing credentials when proxy requires auth fails.
+	proxyNoAuth, _ := url.Parse("socks5://" + socks.addr())
+	if _, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyNoAuth,
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "auth") {
+		t.Fatalf("expected auth error when credentials omitted, got %v", err)
+	}
+
+	// CONNECT failure reply (0x05 connection refused) returns clean error.
+	socks.mu.Lock()
+	socks.requireUser = ""
+	socks.requirePass = ""
+	socks.connectReply = 0x05
+	socks.mu.Unlock()
+	if _, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyNoAuth,
+	}); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("expected SOCKS5 connect refused error, got %v", err)
+	}
+
+	// Bad handshake greeting returns clean error.
+	socks.mu.Lock()
+	socks.connectReply = 0
+	socks.badGreeting = true
+	socks.mu.Unlock()
+	if _, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL),
+		ProxyMode: ProxyURL,
+		ProxyURL:  proxyNoAuth,
+	}); err == nil || !strings.Contains(err.Error(), "SOCKS5") {
+		t.Fatalf("expected SOCKS5 handshake error, got %v", err)
+	}
+
+	// Unreachable SOCKS5 proxy returns connection error.
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := closedLn.Addr().String()
+	closedLn.Close()
+	deadProxy, _ := url.Parse("socks5://" + deadAddr)
+	if _, err := reg.Execute(context.Background(), &Request{
+		Spec:      newSpec("GET", target.URL),
+		ProxyMode: ProxyURL,
+		ProxyURL:  deadProxy,
+	}); err == nil {
+		t.Fatal("expected error dialing unreachable SOCKS5 proxy")
 	}
 }
