@@ -1,2 +1,2 @@
 # ReqBox
-A single-binary, mobile-first Postman alternative built with Go and SQLite for Termux and LAN.
+ReqBox is a lightweight, self-hosted, mobile-first web API client designed to run anywhere, including inside Termux on Android. Built as a single Go binary with an embedded React PWA frontend and pure-Go SQLite storage, ReqBox executes requests server-side to bypass browser CORS limits while providing collections, environment interpolation, response-to-variable extraction, and cURL/Postman/JetBrains .http import and export.
