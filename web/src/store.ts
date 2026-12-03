@@ -45,6 +45,7 @@ interface AppState {
   envs: Environment[]
   activeEnvId: number | null
   proxies: Proxy[]
+  defaultProxyId: number | null
   history: HistorySummary[]
   // editor
   draft: Draft
@@ -72,6 +73,7 @@ interface AppState {
   refreshProxies: () => Promise<void>
   refreshHistory: () => Promise<void>
   setActiveEnv: (id: number | null) => Promise<void>
+  setDefaultProxy: (id: number | null) => Promise<void>
 
   updateSpec: (fn: (s: RequestSpec) => RequestSpec) => void
   setName: (name: string) => void
@@ -104,6 +106,7 @@ export const useApp = create<AppState>()(
       envs: [],
       activeEnvId: null,
       proxies: [],
+      defaultProxyId: null,
       history: [],
       draft: emptyDraft(),
       result: null,
@@ -159,7 +162,8 @@ export const useApp = create<AppState>()(
       },
       refreshProxies: async () => {
         try {
-          set({ proxies: await api.proxies() })
+          const [proxies, def] = await Promise.all([api.proxies(), api.defaultProxy()])
+          set({ proxies, defaultProxyId: def.id })
         } catch (e) {
           if (!(e instanceof ApiError && e.status === 401)) get().toast(errMsg(e), 'error')
         }
@@ -178,6 +182,17 @@ export const useApp = create<AppState>()(
         } catch (e) {
           get().toast(errMsg(e), 'error')
           await get().refreshEnvs()
+        }
+      },
+      setDefaultProxy: async (id) => {
+        const prev = get().defaultProxyId
+        set({ defaultProxyId: id })
+        try {
+          await api.setDefaultProxy(id)
+        } catch (e) {
+          set({ defaultProxyId: prev })
+          get().toast(errMsg(e), 'error')
+          await get().refreshProxies()
         }
       },
 

@@ -98,6 +98,8 @@ export const api = {
   createProxy: (p: ProxyInput) => post<Proxy>('/api/proxies', p),
   updateProxy: (id: number, p: ProxyInput) => put<Proxy>(`/api/proxies/${id}`, p),
   deleteProxy: (id: number) => del(`/api/proxies/${id}`),
+  defaultProxy: () => get<{ id: number | null }>('/api/proxies/default'),
+  setDefaultProxy: (id: number | null) => put<{ id: number | null }>('/api/proxies/default', { id }),
 
   history: () => get<HistorySummary[]>('/api/history'),
   historyEntry: (id: number) => get<HistoryEntry>(`/api/history/${id}`),

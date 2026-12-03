@@ -593,3 +593,214 @@ func TestExecutePerRequestProxy(t *testing.T) {
 		t.Fatalf("history entry = proxy:%q options.proxy:%q", entry.Proxy, entry.Request.Options.Proxy)
 	}
 }
+
+func TestDefaultProxyAPI(t *testing.T) {
+	ts, c := newTestServer(t, "")
+
+	type defResp struct {
+		ID *int64 `json:"id"`
+	}
+
+	// Initially unset.
+	var got defResp
+	if code := call(t, c, "GET", ts.URL+"/api/proxies/default", nil, &got); code != 200 || got.ID != nil {
+		t.Fatalf("initial GET /api/proxies/default = %d %+v", code, got)
+	}
+
+	// Setting non-existent proxy id returns 404.
+	if code := call(t, c, "PUT", ts.URL+"/api/proxies/default", map[string]any{"id": 99999}, nil); code != 404 {
+		t.Fatalf("PUT missing default proxy = %d, want 404", code)
+	}
+
+	// Create a proxy and set it as default.
+	var burp store.Proxy
+	if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
+		"name": "Burp", "url": "http://127.0.0.1:8080",
+	}, &burp); code != 201 {
+		t.Fatalf("create proxy = %d", code)
+	}
+	if code := call(t, c, "PUT", ts.URL+"/api/proxies/default", map[string]any{"id": burp.ID}, &got); code != 200 || got.ID == nil || *got.ID != burp.ID {
+		t.Fatalf("PUT default proxy = %d %+v", code, got)
+	}
+	got = defResp{}
+	if code := call(t, c, "GET", ts.URL+"/api/proxies/default", nil, &got); code != 200 || got.ID == nil || *got.ID != burp.ID {
+		t.Fatalf("GET default proxy = %d %+v", code, got)
+	}
+
+	// /api/settings hides and rejects default_proxy_id.
+	var settings map[string]string
+	if code := call(t, c, "GET", ts.URL+"/api/settings", nil, &settings); code != 200 {
+		t.Fatalf("GET /api/settings = %d", code)
+	}
+	if _, ok := settings["default_proxy_id"]; ok {
+		t.Fatalf("/api/settings leaked default_proxy_id: %+v", settings)
+	}
+	if code := call(t, c, "PUT", ts.URL+"/api/settings", map[string]string{"default_proxy_id": "1"}, nil); code != 400 {
+		t.Fatalf("PUT /api/settings default_proxy_id = %d, want 400", code)
+	}
+
+	// Clearing default via {id: null} works.
+	if code := call(t, c, "PUT", ts.URL+"/api/proxies/default", map[string]any{"id": nil}, &got); code != 200 || got.ID != nil {
+		t.Fatalf("PUT clear default proxy = %d %+v", code, got)
+	}
+	if code := call(t, c, "GET", ts.URL+"/api/proxies/default", nil, &got); code != 200 || got.ID != nil {
+		t.Fatalf("GET cleared default proxy = %d %+v", code, got)
+	}
+
+	// PIN auth protects /api/proxies/default.
+	tsPin, cPin := newTestServer(t, "1234")
+	if code := call(t, cPin, "GET", tsPin.URL+"/api/proxies/default", nil, nil); code != 401 {
+		t.Fatalf("unauthed GET default = %d", code)
+	}
+	if code := call(t, cPin, "PUT", tsPin.URL+"/api/proxies/default", map[string]any{"id": nil}, nil); code != 401 {
+		t.Fatalf("unauthed PUT default = %d", code)
+	}
+}
+
+func TestExecuteDefaultProxyOrder(t *testing.T) {
+	var directHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits++
+		io.WriteString(w, "target:"+r.URL.Path)
+	}))
+	defer target.Close()
+
+	makeProxy := func(tag string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			dest := target.URL + r.URL.RequestURI()
+			outReq, err := http.NewRequestWithContext(r.Context(), r.Method, dest, r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			resp, err := http.DefaultTransport.RoundTrip(outReq)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			w.WriteHeader(resp.StatusCode)
+			io.WriteString(w, tag+":"+string(body))
+		}))
+	}
+
+	defFake := makeProxy("def")
+	defer defFake.Close()
+	expFake := makeProxy("exp")
+	defer expFake.Close()
+	envFake := makeProxy("env")
+	defer envFake.Close()
+
+	ts, c := newTestServer(t, "")
+	t.Setenv("HTTP_PROXY", envFake.URL)
+	t.Setenv("NO_PROXY", "")
+
+	var defProxy, expProxy store.Proxy
+	if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
+		"name": "DefProxy", "url": defFake.URL,
+	}, &defProxy); code != 201 {
+		t.Fatalf("create def proxy = %d", code)
+	}
+	if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
+		"name": "ExpProxy", "url": expFake.URL,
+	}, &expProxy); code != 201 {
+		t.Fatalf("create exp proxy = %d", code)
+	}
+
+	// Set global default proxy.
+	if code := call(t, c, "PUT", ts.URL+"/api/proxies/default", map[string]any{"id": defProxy.ID}, nil); code != 200 {
+		t.Fatalf("set default proxy = %d", code)
+	}
+
+	// 1. Inherit ("") uses global default even when HTTP_PROXY is set.
+	var out executeOutput
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     "http://remote.example.test/inherit",
+			"options": map[string]any{"proxy": ""},
+		},
+	}, &out); code != 200 || out.Error != "" || out.Proxy != "DefProxy" || out.Response == nil || out.Response.Body != "def:target:/inherit" {
+		t.Fatalf("inherit with default = %d %+v", code, out)
+	}
+
+	// 2. Legacy spec (omitted options.proxy) also uses global default.
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{"method": "GET", "url": "http://remote.example.test/legacy"},
+	}, &out); code != 200 || out.Error != "" || out.Proxy != "DefProxy" || out.Response == nil || out.Response.Body != "def:target:/legacy" {
+		t.Fatalf("legacy with default = %d %+v", code, out)
+	}
+
+	// 3. Explicit proxy overrides global default.
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     "http://remote.example.test/explicit",
+			"options": map[string]any{"proxy": itoa(expProxy.ID)},
+		},
+	}, &out); code != 200 || out.Error != "" || out.Proxy != "ExpProxy" || out.Response == nil || out.Response.Body != "exp:target:/explicit" {
+		t.Fatalf("explicit overriding default = %d %+v", code, out)
+	}
+
+	// 4. Direct overrides both global default and HTTP_PROXY.
+	beforeDirect := directHits
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method":  "GET",
+			"url":     target.URL + "/direct",
+			"options": map[string]any{"proxy": "direct"},
+		},
+	}, &out); code != 200 || out.Error != "" || out.Proxy != "direct" || out.Response == nil || out.Response.Body != "target:/direct" || directHits != beforeDirect+1 {
+		t.Fatalf("direct overriding default = %d %+v", code, out)
+	}
+
+	// 5. Deleting a non-default proxy preserves the default.
+	if code := call(t, c, "DELETE", ts.URL+"/api/proxies/"+itoa(expProxy.ID), nil, nil); code != 204 {
+		t.Fatalf("delete non-default = %d", code)
+	}
+	var defState struct {
+		ID *int64 `json:"id"`
+	}
+	call(t, c, "GET", ts.URL+"/api/proxies/default", nil, &defState)
+	if defState.ID == nil || *defState.ID != defProxy.ID {
+		t.Fatalf("deleting non-default changed default = %+v", defState)
+	}
+
+	// 6. Deleting the default proxy clears default_proxy_id and Inherit falls back cleanly to env.
+	if code := call(t, c, "DELETE", ts.URL+"/api/proxies/"+itoa(defProxy.ID), nil, nil); code != 204 {
+		t.Fatalf("delete default = %d", code)
+	}
+	defState.ID = nil
+	call(t, c, "GET", ts.URL+"/api/proxies/default", nil, &defState)
+	if defState.ID != nil {
+		t.Fatalf("expected default cleared after delete, got %+v", defState)
+	}
+	out = executeOutput{}
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{"method": "GET", "url": "http://remote.example.test/after-delete"},
+	}, &out); code != 200 || out.Error != "" || out.Proxy != "env" || out.Response == nil || out.Response.Body != "env:target:/after-delete" {
+		t.Fatalf("inherit after deleting default = %d %+v", code, out)
+	}
+
+	// 7. History records actual proxy label while preserving unresolved options.proxy.
+	var hist []store.HistorySummary
+	call(t, c, "GET", ts.URL+"/api/history", nil, &hist)
+	if len(hist) != 5 {
+		t.Fatalf("history len = %d, want 5", len(hist))
+	}
+	want := []string{"env", "direct", "ExpProxy", "DefProxy", "DefProxy"}
+	for i, w := range want {
+		if hist[i].Proxy != w {
+			t.Errorf("hist[%d].Proxy = %q, want %q", i, hist[i].Proxy, w)
+		}
+	}
+	var entry store.HistoryEntry
+	call(t, c, "GET", ts.URL+"/api/history/"+itoa(hist[4].ID), nil, &entry)
+	if entry.Proxy != "DefProxy" || entry.Request.Options.Proxy != "" {
+		t.Fatalf("history entry = proxy:%q options.proxy:%q", entry.Proxy, entry.Request.Options.Proxy)
+	}
+}

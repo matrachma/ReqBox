@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+const defaultProxyKey = "default_proxy_id"
+
 // Proxy is a saved HTTP/HTTPS/SOCKS5 proxy configuration.
 // Password is never serialized to JSON; HasPassword indicates whether one is stored.
 type Proxy struct {
@@ -171,14 +173,54 @@ func (s *Store) UpdateProxy(ctx context.Context, id int64, in ProxyInput) (Proxy
 	return out, err
 }
 
-// DeleteProxy deletes a saved proxy by id.
+// DeleteProxy deletes a saved proxy by id and clears default_proxy_id in the
+// same transaction if the deleted proxy was the default.
 func (s *Store) DeleteProxy(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM proxies WHERE id = ?`, id)
-	if err != nil {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM proxies WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		v, err := getSetting(ctx, tx, defaultProxyKey)
+		if err != nil {
+			return err
+		}
+		if defID, err := strconv.ParseInt(v, 10, 64); err == nil && defID == id {
+			return deleteSetting(ctx, tx, defaultProxyKey)
+		}
+		return nil
+	})
+}
+
+// DefaultProxyID returns the global default proxy id, or nil if unset or dangling.
+func (s *Store) DefaultProxyID(ctx context.Context) (*int64, error) {
+	v, err := s.GetSetting(ctx, defaultProxyKey)
+	if err != nil || v == "" {
+		return nil, err
+	}
+	id, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || id <= 0 {
+		return nil, nil
+	}
+	if _, err := s.GetProxy(ctx, id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &id, nil
+}
+
+// SetDefaultProxy sets (or clears, when id is nil) the global default proxy.
+func (s *Store) SetDefaultProxy(ctx context.Context, id *int64) error {
+	if id == nil {
+		return s.DeleteSetting(ctx, defaultProxyKey)
+	}
+	if _, err := s.GetProxy(ctx, *id); err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.SetSetting(ctx, defaultProxyKey, strconv.FormatInt(*id, 10))
 }

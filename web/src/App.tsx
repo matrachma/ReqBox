@@ -8,6 +8,7 @@ import ResponseViewer from './components/ResponseViewer'
 import CollectionsPanel from './components/CollectionsPanel'
 import HistoryPanel from './components/HistoryPanel'
 import EnvironmentsPanel, { EnvSelector } from './components/EnvironmentsPanel'
+import { ProxySelector } from './components/ProxiesPanel'
 import MorePanel from './components/MorePanel'
 import LockScreen from './components/LockScreen'
 import { ExportDialog, ImportDialog, SaveDialog } from './components/Dialogs'
@@ -27,16 +28,17 @@ const NAV: { id: View; label: string; icon: ReactNode }[] = [
 function Header() {
   const setDialog = useApp((s) => s.setDialog)
   return (
-    <header className="flex h-13 shrink-0 items-center gap-2 border-b border-line bg-panel px-3" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
-      <div className="flex items-center gap-2">
+    <header className="flex h-13 shrink-0 items-center gap-1.5 border-b border-line bg-panel px-2.5 sm:gap-2 sm:px-3" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+      <div className="flex shrink-0 items-center gap-2">
         <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-on-accent">
           <Box size={17} strokeWidth={2.5} />
         </div>
         <span className="font-semibold tracking-tight">ReqBox</span>
       </div>
-      <div className="flex-1" />
+      <div className="min-w-0 flex-1" />
+      <ProxySelector />
       <EnvSelector />
-      <button className="btn-ghost" onClick={() => setDialog('import', true)} aria-label="Import" title="Import">
+      <button className="btn-ghost shrink-0" onClick={() => setDialog('import', true)} aria-label="Import" title="Import">
         <Upload size={18} />
       </button>
     </header>

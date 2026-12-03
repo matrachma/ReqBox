@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Code2, Eye, EyeOff, FilePlus2, Paperclip, Plus, Save, Trash2, Wand2 } from 'lucide-react'
 import type { Auth, BodyMode, Extraction, MultipartField, RequestSpec } from '../types'
 import { setQuery } from '../lib/url'
-import { describeRequestProxy } from '../lib/spec'
+import { describeRequestProxy, inheritProxyLabel } from '../lib/spec'
 import { tryParseJSON } from '../lib/format'
 import { isDirty, useApp } from '../store'
 import KeyValueEditor from './KeyValueEditor'
@@ -366,8 +366,9 @@ function ExtractTab() {
 function SettingsTab() {
   const [spec, update] = useSpec()
   const proxies = useApp((s) => s.proxies)
+  const defaultProxyId = useApp((s) => s.defaultProxyId)
   const o = spec.options
-  const proxyInfo = describeRequestProxy(o.proxy, proxies)
+  const proxyInfo = describeRequestProxy(o.proxy, proxies, defaultProxyId)
   const set = (p: Partial<RequestSpec['options']>) => update((s) => ({ ...s, options: { ...s.options, ...p } }))
   return (
     <div className="flex max-w-md flex-col gap-3">
@@ -396,7 +397,7 @@ function SettingsTab() {
           value={o.proxy}
           onChange={(e) => set({ proxy: e.target.value })}
         >
-          <option value="">Inherit (env)</option>
+          <option value="">{inheritProxyLabel(proxies, defaultProxyId)}</option>
           <option value="direct">Direct</option>
           {proxies.map((p) => (
             <option key={p.id} value={String(p.id)}>
