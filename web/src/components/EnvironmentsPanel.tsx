@@ -12,7 +12,7 @@ export function EnvSelector({ className }: { className?: string }) {
   return (
     <select
       aria-label="Active environment"
-      className={cx('min-h-10 min-w-0 max-w-[25vw] sm:max-w-[180px] truncate rounded-lg border border-line bg-panel-2 px-2 text-sm outline-none', className)}
+      className={cx('min-h-10 min-w-0 max-w-[34vw] sm:max-w-[180px] truncate rounded-lg border border-line bg-panel-2 px-2 py-2 text-sm outline-none', className)}
       value={activeEnvId ?? ''}
       onChange={(e) => setActiveEnv(e.target.value ? Number(e.target.value) : null)}
     >

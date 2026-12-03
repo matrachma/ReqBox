@@ -15,7 +15,7 @@ export function ProxySelector({ className }: { className?: string }) {
       aria-label="Default proxy"
       title={active ? 'Default proxy (used by Inherit)' : 'No default proxy'}
       className={cx(
-        'min-h-10 min-w-0 max-w-[25vw] sm:max-w-[180px] truncate rounded-lg border px-2 text-sm outline-none',
+        'min-h-10 min-w-0 max-w-[24vw] sm:max-w-[160px] truncate rounded-lg border px-2 py-2 text-sm outline-none',
         active ? 'border-accent/50 bg-accent/10 text-accent font-medium' : 'border-line bg-panel-2',
         className,
       )}
