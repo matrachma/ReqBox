@@ -69,3 +69,17 @@ Execution failures (DNS, TLS, timeout) come back as HTTP 200 with an `error` fie
 CodeMirror is lazy-loaded through `components/LazyCode.tsx` to keep the first bundle small.
 
 **PWA:** the service worker caches the app shell only and must never intercept `/api/*`. It only registers in a secure context: `http://localhost` qualifies, a LAN IP does not.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in GitHub Issues for `matrachma/ReqBox`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels are used as-is: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
