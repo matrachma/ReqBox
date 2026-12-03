@@ -137,3 +137,35 @@ func TestEnvironmentsAndActive(t *testing.T) {
 		t.Fatal("active env not cleared")
 	}
 }
+
+func TestProxyPasswordPersistence(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t, 5)
+	pw := "secret1"
+	p, err := s.CreateProxy(ctx, ProxyInput{Name: "Burp", URL: "http://127.0.0.1:8080", Username: "u1", Password: &pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Password != "secret1" || !p.HasPassword {
+		t.Fatalf("created = %+v", p)
+	}
+
+	// Update omitting password keeps "secret1".
+	p, err = s.UpdateProxy(ctx, p.ID, ProxyInput{Name: "Burp2", URL: "http://127.0.0.1:8081", Username: "u2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Password != "secret1" || !p.HasPassword {
+		t.Fatalf("after nil update = %+v", p)
+	}
+
+	// Update with empty string clears password.
+	empty := ""
+	p, err = s.UpdateProxy(ctx, p.ID, ProxyInput{Name: "Burp2", URL: "http://127.0.0.1:8081", Username: "u2", Password: &empty})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Password != "" || p.HasPassword {
+		t.Fatalf("after clear = %+v", p)
+	}
+}

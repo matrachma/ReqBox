@@ -312,6 +312,76 @@ func (s *Server) handleSetActiveEnvironment(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"activeId": in.ID})
 }
 
+// --- proxies ---
+
+type proxyInput struct {
+	Name     string  `json:"name"`
+	URL      string  `json:"url"`
+	Username string  `json:"username"`
+	Password *string `json:"password"`
+}
+
+func (s *Server) handleListProxies(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.ListProxies(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleCreateProxy(w http.ResponseWriter, r *http.Request) {
+	var in proxyInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	p, err := s.store.CreateProxy(r.Context(), store.ProxyInput{
+		Name:     in.Name,
+		URL:      in.URL,
+		Username: in.Username,
+		Password: in.Password,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) handleUpdateProxy(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var in proxyInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	p, err := s.store.UpdateProxy(r.Context(), id, store.ProxyInput{
+		Name:     in.Name,
+		URL:      in.URL,
+		Username: in.Username,
+		Password: in.Password,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleDeleteProxy(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.DeleteProxy(r.Context(), id); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // --- history ---
 
 func (s *Server) handleListHistory(w http.ResponseWriter, r *http.Request) {
