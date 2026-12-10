@@ -16,6 +16,7 @@ import (
 	"github.com/matrachma/reqbox/internal/extract"
 	"github.com/matrachma/reqbox/internal/interpolate"
 	"github.com/matrachma/reqbox/internal/model"
+	"github.com/matrachma/reqbox/internal/snap"
 	"github.com/matrachma/reqbox/internal/store"
 )
 
@@ -30,15 +31,16 @@ type executeInput struct {
 }
 
 type executeOutput struct {
-	Response      *executor.Response `json:"response"`
-	Error         string             `json:"error,omitempty"`
-	Proxy         string             `json:"proxy,omitempty"`
-	ResolvedURL   string             `json:"resolvedUrl"`
-	Unresolved    []string           `json:"unresolved"`
-	Extracted     []extract.Result   `json:"extracted"`
-	ExtractTarget *int64             `json:"extractEnvironmentId,omitempty"`
-	ExtractError  string             `json:"extractError,omitempty"`
-	HistoryID     int64              `json:"historyId,omitempty"`
+	Response      *executor.Response    `json:"response"`
+	Error         string                `json:"error,omitempty"`
+	Proxy         string                `json:"proxy,omitempty"`
+	ResolvedURL   string                `json:"resolvedUrl"`
+	Unresolved    []string              `json:"unresolved"`
+	Extracted     []extract.Result      `json:"extracted"`
+	ExtractTarget *int64                `json:"extractEnvironmentId,omitempty"`
+	ExtractError  string                `json:"extractError,omitempty"`
+	HistoryID     int64                 `json:"historyId,omitempty"`
+	Signature     *model.SignatureTrace `json:"signature,omitempty"`
 }
 
 // envFor returns the requested (or active) environment, or nil.
@@ -76,37 +78,58 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 	execNow := s.clock()()
 	resolver := interpolate.NewWithClock(env.VarMap(), func() time.Time { return execNow })
 	resolved := resolver.Spec(in.Request)
-	proxyMode, proxyURL, proxyLabel, proxyErr, err := s.resolveExecutionProxy(ctx, resolved)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
 
 	out := executeOutput{
-		Proxy:       proxyLabel,
 		ResolvedURL: executor.NormalizeURL(resolved.URL),
 		Unresolved:  resolver.Unresolved(in.Request.URL),
 		Extracted:   []extract.Result{},
 	}
 
+	if resolved.Auth.Type == model.AuthSNAP {
+		u, urlErr := executor.BuildURL(&resolved)
+		if urlErr != nil {
+			out.Error = urlErr.Error()
+		} else {
+			urlPath := u.EscapedPath()
+			if urlPath == "" {
+				urlPath = "/"
+			}
+			signedSpec, trace, signErr := snap.Sign(resolved, execNow, urlPath)
+			if signErr != nil {
+				out.Error = signErr.Error()
+			} else {
+				resolved = signedSpec
+				out.Signature = trace
+			}
+		}
+	}
+
 	start := time.Now()
 	var resp *executor.Response
-	if proxyErr != "" {
-		out.Error = proxyErr
-	} else {
-		var execErr error
-		resp, execErr = s.executors.Execute(ctx, &executor.Request{
-			Spec:      resolved,
-			ProxyMode: proxyMode,
-			ProxyURL:  proxyURL,
-		})
-		if execErr != nil {
-			out.Error = execErr.Error()
+	if out.Error == "" {
+		proxyMode, proxyURL, proxyLabel, proxyErr, err := s.resolveExecutionProxy(ctx, resolved)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		out.Proxy = proxyLabel
+		if proxyErr != "" {
+			out.Error = proxyErr
 		} else {
-			out.Response = resp
-			if len(in.Request.Extractions) > 0 {
-				out.Extracted = extract.Apply(in.Request.Extractions, resp)
-				s.applyExtractions(ctx, env, &out)
+			var execErr error
+			resp, execErr = s.executors.Execute(ctx, &executor.Request{
+				Spec:      resolved,
+				ProxyMode: proxyMode,
+				ProxyURL:  proxyURL,
+			})
+			if execErr != nil {
+				out.Error = execErr.Error()
+			} else {
+				out.Response = resp
+				if len(in.Request.Extractions) > 0 {
+					out.Extracted = extract.Apply(in.Request.Extractions, resp)
+					s.applyExtractions(ctx, env, &out)
+				}
 			}
 		}
 	}

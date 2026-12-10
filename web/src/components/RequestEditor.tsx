@@ -107,12 +107,23 @@ function HeadersTab() {
   )
 }
 
-function SecretInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+function SecretInput({
+  id,
+  value,
+  onChange,
+  placeholder,
+}: {
+  id?: string
+  value: string
+  onChange: (v: string) => void
+  placeholder?: string
+}) {
   const [show, setShow] = useState(false)
   return (
     <div className="flex gap-1">
       <input
-        className="field mono flex-1"
+        id={id}
+        className="field mono min-w-0 flex-1"
         type={show ? 'text' : 'password'}
         value={value}
         placeholder={placeholder}
@@ -121,7 +132,7 @@ function SecretInput({ value, onChange, placeholder }: { value: string; onChange
         spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
       />
-      <button className="btn-ghost" onClick={() => setShow(!show)} aria-label={show ? 'Hide' : 'Show'}>
+      <button type="button" className="btn-ghost shrink-0" onClick={() => setShow(!show)} aria-label={show ? 'Hide' : 'Show'}>
         {show ? <EyeOff size={18} /> : <Eye size={18} />}
       </button>
     </div>
@@ -137,10 +148,24 @@ function AuthTab() {
     { id: 'bearer', label: 'Bearer' },
     { id: 'basic', label: 'Basic' },
     { id: 'apikey', label: 'API Key' },
+    { id: 'snap', label: 'SNAP' },
   ]
+  const selectType = (type: Auth['type']) => {
+    if (type === 'snap') {
+      set({
+        type,
+        mode: auth.mode?.trim() ? auth.mode : 'symmetric',
+        timestampOffset: auth.timestampOffset?.trim() ? auth.timestampOffset : '+07:00',
+      })
+    } else {
+      set({ type })
+    }
+  }
+  const snapMode = auth.mode ?? 'symmetric'
+
   return (
     <div className="flex flex-col gap-4">
-      <Tabs tabs={types} value={auth.type} onChange={(type) => set({ type })} />
+      <Tabs tabs={types} value={auth.type} onChange={selectType} />
       {auth.type === 'none' && <p className="text-sm text-muted">No authentication. Headers you add manually are still sent.</p>}
       {auth.type === 'bearer' && (
         <div>
@@ -181,6 +206,70 @@ function AuthTab() {
               onChange={(v) => set({ in: v })}
             />
           </div>
+        </>
+      )}
+      {auth.type === 'snap' && (
+        <>
+          <div>
+            <label className="label">Mode</label>
+            <Tabs
+              tabs={[
+                { id: 'symmetric', label: 'Symmetric' },
+                { id: 'asymmetric', label: 'Asymmetric' },
+              ]}
+              value={snapMode}
+              onChange={(mode) => set({ mode })}
+            />
+          </div>
+          {snapMode === 'asymmetric' ? (
+            <p className="rounded-lg border border-line bg-panel-2 px-3 py-2.5 text-xs text-muted">
+              Asymmetric (SHA256withRSA) signing is coming soon. Use Symmetric mode for transaction requests.
+            </p>
+          ) : (
+            <>
+              <div>
+                <label className="label" htmlFor="snap-client-secret">
+                  Client secret
+                </label>
+                <SecretInput
+                  id="snap-client-secret"
+                  value={auth.clientSecret ?? ''}
+                  onChange={(clientSecret) => set({ clientSecret })}
+                  placeholder="{{clientSecret}}"
+                />
+                <p className="mt-1 text-xs text-muted">
+                  Store in a secret environment variable, e.g. <span className="mono text-fg">{'{{clientSecret}}'}</span>.
+                </p>
+              </div>
+              <div>
+                <label className="label" htmlFor="snap-access-token">
+                  Access token
+                </label>
+                <SecretInput
+                  id="snap-access-token"
+                  value={auth.accessToken ?? ''}
+                  onChange={(accessToken) => set({ accessToken })}
+                  placeholder="{{accessToken}}"
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor="snap-ts-offset">
+                  Timestamp offset
+                </label>
+                <input
+                  id="snap-ts-offset"
+                  className="field mono"
+                  value={auth.timestampOffset ?? '+07:00'}
+                  placeholder="+07:00"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  onChange={(e) => set({ timestampOffset: e.target.value })}
+                />
+                <p className="mt-1 text-xs text-muted">UTC offset for X-TIMESTAMP (default +07:00).</p>
+              </div>
+            </>
+          )}
         </>
       )}
     </div>

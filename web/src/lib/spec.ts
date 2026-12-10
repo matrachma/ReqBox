@@ -1,4 +1,4 @@
-import type { KV, Proxy, RequestSpec } from '../types'
+import type { Auth, KV, Proxy, RequestSpec, SNAPMode } from '../types'
 import { parseQuery } from './url'
 
 export function newSpec(): RequestSpec {
@@ -17,6 +17,14 @@ export function newSpec(): RequestSpec {
 /** Fill in missing fields and re-derive enabled params from the URL. */
 export function normalizeSpec(s: Partial<RequestSpec> | null | undefined): RequestSpec {
   const d = newSpec()
+  const auth: Auth = { ...d.auth, ...s?.auth }
+  if (!auth.type) {
+    auth.type = 'none'
+  }
+  if (auth.type === 'snap') {
+    auth.mode = (auth.mode?.trim() ? auth.mode : 'symmetric') as SNAPMode
+    auth.timestampOffset = auth.timestampOffset?.trim() ? auth.timestampOffset : '+07:00'
+  }
   const spec: RequestSpec = {
     ...d,
     ...s,
@@ -24,7 +32,7 @@ export function normalizeSpec(s: Partial<RequestSpec> | null | undefined): Reque
     url: s?.url ?? '',
     params: s?.params ?? [],
     headers: s?.headers ?? [],
-    auth: { ...d.auth, ...s?.auth },
+    auth,
     body: { ...d.body, ...s?.body },
     options: {
       ...d.options,

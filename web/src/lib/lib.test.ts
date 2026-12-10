@@ -84,6 +84,45 @@ describe('url params sync', () => {
     expect(normalizeSpec({ options: { timeoutMs: 5000, followRedirects: true, verifySSL: true, proxy: 'direct' } }).options.proxy).toBe('direct')
     expect(normalizeSpec({ options: { timeoutMs: 5000, followRedirects: true, verifySSL: true, proxy: '7' } }).options.proxy).toBe('7')
   })
+  it('defaults SNAP auth mode and timestampOffset while preserving explicit SNAP values and leaving non-SNAP empty', () => {
+    const snapDef = normalizeSpec({ auth: { type: 'snap' } })
+    expect(snapDef.auth).toEqual({ type: 'snap', mode: 'symmetric', timestampOffset: '+07:00' })
+
+    const snapBlank = normalizeSpec({
+      auth: {
+        type: 'snap',
+        mode: '' as never,
+        timestampOffset: '   ',
+        clientSecret: '{{clientSecret}}',
+        accessToken: '{{accessToken}}',
+      },
+    })
+    expect(snapBlank.auth.mode).toBe('symmetric')
+    expect(snapBlank.auth.timestampOffset).toBe('+07:00')
+    expect(snapBlank.auth.clientSecret).toBe('{{clientSecret}}')
+    expect(snapBlank.auth.accessToken).toBe('{{accessToken}}')
+
+    const snapCustom = normalizeSpec({
+      auth: {
+        type: 'snap',
+        mode: 'asymmetric',
+        clientId: '{{clientId}}',
+        privateKey: '{{privateKey}}',
+        timestampOffset: '-05:00',
+      },
+    })
+    expect(snapCustom.auth).toEqual({
+      type: 'snap',
+      mode: 'asymmetric',
+      clientId: '{{clientId}}',
+      privateKey: '{{privateKey}}',
+      timestampOffset: '-05:00',
+    })
+
+    const nonSnap = normalizeSpec({ auth: { type: 'bearer', token: 't' } })
+    expect(nonSnap.auth.mode).toBeUndefined()
+    expect(nonSnap.auth.timestampOffset).toBeUndefined()
+  })
 })
 
 describe('proxy labels', () => {
