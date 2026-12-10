@@ -123,13 +123,19 @@ func (r *Resolver) Spec(spec model.RequestSpec) model.RequestSpec {
 	out.Params = r.kvs(spec.Params)
 	out.Headers = r.kvs(spec.Headers)
 	out.Auth = model.Auth{
-		Type:     spec.Auth.Type,
-		Token:    r.String(spec.Auth.Token),
-		Username: r.String(spec.Auth.Username),
-		Password: r.String(spec.Auth.Password),
-		Key:      r.String(spec.Auth.Key),
-		Value:    r.String(spec.Auth.Value),
-		In:       spec.Auth.In,
+		Type:            spec.Auth.Type,
+		Token:           r.String(spec.Auth.Token),
+		Username:        r.String(spec.Auth.Username),
+		Password:        r.String(spec.Auth.Password),
+		Key:             r.String(spec.Auth.Key),
+		Value:           r.String(spec.Auth.Value),
+		In:              spec.Auth.In,
+		Mode:            r.String(spec.Auth.Mode),
+		ClientID:        r.String(spec.Auth.ClientID),
+		PrivateKey:      r.String(spec.Auth.PrivateKey),
+		ClientSecret:    r.String(spec.Auth.ClientSecret),
+		AccessToken:     r.String(spec.Auth.AccessToken),
+		TimestampOffset: r.String(spec.Auth.TimestampOffset),
 	}
 	out.Body = model.Body{
 		Mode:        spec.Body.Mode,
