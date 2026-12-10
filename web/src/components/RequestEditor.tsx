@@ -222,9 +222,41 @@ function AuthTab() {
             />
           </div>
           {snapMode === 'asymmetric' ? (
-            <p className="rounded-lg border border-line bg-panel-2 px-3 py-2.5 text-xs text-muted">
-              Asymmetric (SHA256withRSA) signing is coming soon. Use Symmetric mode for transaction requests.
-            </p>
+            <>
+              <div>
+                <label className="label" htmlFor="snap-client-id">
+                  Client ID
+                </label>
+                <input
+                  id="snap-client-id"
+                  className="field mono"
+                  value={auth.clientId ?? ''}
+                  placeholder="{{clientId}}"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  onChange={(e) => set({ clientId: e.target.value })}
+                />
+                <p className="mt-1 text-xs text-muted">
+                  Sent in <span className="mono text-fg">X-CLIENT-KEY</span> and signed as{' '}
+                  <span className="mono text-fg">clientId|X-TIMESTAMP</span>.
+                </p>
+              </div>
+              <div>
+                <label className="label" htmlFor="snap-private-key">
+                  Private key
+                </label>
+                <SecretInput
+                  id="snap-private-key"
+                  value={auth.privateKey ?? ''}
+                  onChange={(privateKey) => set({ privateKey })}
+                  placeholder="{{privateKey}}"
+                />
+                <p className="mt-1 text-xs text-muted">
+                  Store in a secret environment variable, e.g. <span className="mono text-fg">{'{{privateKey}}'}</span>. Accepts bare base64, PEM PKCS#8, or PEM PKCS#1 (whitespace and header lines are stripped).
+                </p>
+              </div>
+            </>
           ) : (
             <>
               <div>
@@ -252,24 +284,24 @@ function AuthTab() {
                   placeholder="{{accessToken}}"
                 />
               </div>
-              <div>
-                <label className="label" htmlFor="snap-ts-offset">
-                  Timestamp offset
-                </label>
-                <input
-                  id="snap-ts-offset"
-                  className="field mono"
-                  value={auth.timestampOffset ?? '+07:00'}
-                  placeholder="+07:00"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  onChange={(e) => set({ timestampOffset: e.target.value })}
-                />
-                <p className="mt-1 text-xs text-muted">UTC offset for X-TIMESTAMP (default +07:00).</p>
-              </div>
             </>
           )}
+          <div>
+            <label className="label" htmlFor="snap-ts-offset">
+              Timestamp offset
+            </label>
+            <input
+              id="snap-ts-offset"
+              className="field mono"
+              value={auth.timestampOffset ?? '+07:00'}
+              placeholder="+07:00"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              onChange={(e) => set({ timestampOffset: e.target.value })}
+            />
+            <p className="mt-1 text-xs text-muted">UTC offset for X-TIMESTAMP (default +07:00).</p>
+          </div>
         </>
       )}
     </div>
