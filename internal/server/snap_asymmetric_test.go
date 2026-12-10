@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -423,12 +425,13 @@ func TestExecuteSNAPAsymmetricKeyFormatsAndErrors(t *testing.T) {
 	}
 
 	const (
-		msgEmpty       = "Invalid private key: it is empty."
-		msgNotDecoded  = "Invalid private key: not valid base64 or PEM."
-		msgWrongFormat = "Invalid private key: expected an RSA key in PKCS#8 or PKCS#1 (PEM or bare base64)."
-		msgPublicKey   = "Invalid private key: this is a public key; paste the RSA private key."
-		msgECKey       = "Invalid private key: must be RSA, got an EC key."
-		msgEd25519Key  = "Invalid private key: must be RSA, got an Ed25519 key."
+		msgEmpty       = "invalid SNAP private key: it is empty"
+		msgNotDecoded  = "invalid SNAP private key: not valid base64 or PEM"
+		msgWrongFormat = "invalid SNAP private key: expected an RSA key in PKCS#8 or PKCS#1 (PEM or bare base64)"
+		msgPublicKey   = "invalid SNAP private key: this is a public key; paste the RSA private key"
+		msgECKey       = "invalid SNAP private key: must be RSA, got an EC key"
+		msgEd25519Key  = "invalid SNAP private key: must be RSA, got an Ed25519 key"
+		msgX25519Key   = "invalid SNAP private key: must be RSA, got an X25519 key"
 	)
 	errCases := []struct {
 		name        string
@@ -446,7 +449,9 @@ func TestExecuteSNAPAsymmetricKeyFormatsAndErrors(t *testing.T) {
 		{name: "EC SEC1 key", key: testECSEC1PEM, wantExact: msgECKey},
 		{name: "EC PKCS#8 key", key: testECPKCS8PEM, wantExact: msgECKey},
 		{name: "Ed25519 PKCS#8 key", key: testEd25519PKCS8PEM, wantExact: msgEd25519Key},
-		{name: "RSA public key", key: testRSAPubPEM, wantExact: msgPublicKey},
+		{name: "RSA public key (PKIX)", key: testRSAPubPEM, wantExact: msgPublicKey},
+		{name: "RSA public key (PKCS#1)", key: pkcs1PublicPEM(t, testRSAPubPEM), wantExact: msgPublicKey},
+		{name: "X25519 PKCS#8 key", key: x25519PKCS8PEM(t), wantExact: msgX25519Key},
 		{name: "invalid timestamp offset Z", key: testRSAPKCS8PEM, offset: "Z", wantContain: "offset"},
 	}
 
@@ -750,4 +755,29 @@ func TestExecuteSNAPAsymmetricMixedCaseMode(t *testing.T) {
 	if out.Signature == nil || out.Signature.Mode != model.SNAPModeAsymmetric {
 		t.Fatalf("out.Signature = %+v, want asymmetric", out.Signature)
 	}
+}
+
+// pkcs1PublicPEM re-encodes a PKIX RSA public key PEM as "RSA PUBLIC KEY" (PKCS#1).
+func pkcs1PublicPEM(t *testing.T, pkixPEM string) string {
+	t.Helper()
+	blk, _ := pem.Decode([]byte(pkixPEM))
+	pub, err := x509.ParsePKIXPublicKey(blk.Bytes)
+	if err != nil {
+		t.Fatalf("parse PKIX public key: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(pub.(*rsa.PublicKey))}))
+}
+
+// x25519PKCS8PEM returns a freshly generated X25519 private key as PKCS#8 PEM.
+func x25519PKCS8PEM(t *testing.T) string {
+	t.Helper()
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate X25519 key: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatalf("marshal X25519 key: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }

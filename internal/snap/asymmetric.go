@@ -58,14 +58,14 @@ func signAsymmetric(spec model.RequestSpec, ts string) (model.RequestSpec, *mode
 // Private key errors are shown to users on small screens, so they say what to
 // fix and never include parser internals.
 var (
-	errKeyEmpty       = errors.New("Invalid private key: it is empty.")
-	errKeyNotDecoded  = errors.New("Invalid private key: not valid base64 or PEM.")
-	errKeyWrongFormat = errors.New("Invalid private key: expected an RSA key in PKCS#8 or PKCS#1 (PEM or bare base64).")
-	errKeyIsPublic    = errors.New("Invalid private key: this is a public key; paste the RSA private key.")
+	errKeyEmpty       = errors.New("invalid SNAP private key: it is empty")
+	errKeyNotDecoded  = errors.New("invalid SNAP private key: not valid base64 or PEM")
+	errKeyWrongFormat = errors.New("invalid SNAP private key: expected an RSA key in PKCS#8 or PKCS#1 (PEM or bare base64)")
+	errKeyIsPublic    = errors.New("invalid SNAP private key: this is a public key; paste the RSA private key")
 )
 
 func errKeyNotRSA(kind string) error {
-	return fmt.Errorf("Invalid private key: must be RSA, got an %s key.", kind)
+	return fmt.Errorf("invalid SNAP private key: must be RSA, got an %s key", kind)
 }
 
 func parseRSAPrivateKey(raw string) (*rsa.PrivateKey, error) {
@@ -104,8 +104,13 @@ func parseRSAPrivateKey(raw string) (*rsa.PrivateKey, error) {
 
 // keyKind names a non-RSA private key type for errKeyNotRSA.
 func keyKind(k any) string {
-	switch k.(type) {
-	case *ecdsa.PrivateKey, *ecdh.PrivateKey:
+	switch k := k.(type) {
+	case *ecdh.PrivateKey:
+		if k.Curve() == ecdh.X25519() {
+			return "X25519"
+		}
+		return "EC"
+	case *ecdsa.PrivateKey:
 		return "EC"
 	case ed25519.PrivateKey:
 		return "Ed25519"
