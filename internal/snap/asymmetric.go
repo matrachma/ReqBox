@@ -20,7 +20,10 @@ import (
 
 var (
 	pemBoundaryRe = regexp.MustCompile(`-{5}(?:BEGIN|END)[^-\r\n]*-{5}`)
-	whitespaceRe  = regexp.MustCompile(`\s+`)
+	// encryptedKeyRe matches encrypted PEM keys, even when pasted on one line:
+	// PKCS#8 "ENCRYPTED PRIVATE KEY" boundaries and legacy "Proc-Type: 4,ENCRYPTED" headers.
+	encryptedKeyRe = regexp.MustCompile(`-{5}BEGIN ENCRYPTED PRIVATE KEY-{5}|Proc-Type:\s*4,\s*ENCRYPTED`)
+	whitespaceRe   = regexp.MustCompile(`\s+`)
 )
 
 func signAsymmetric(spec model.RequestSpec, ts string) (model.RequestSpec, *model.SignatureTrace, error) {
@@ -62,6 +65,7 @@ var (
 	errKeyNotDecoded  = errors.New("invalid SNAP private key: not valid base64 or PEM")
 	errKeyWrongFormat = errors.New("invalid SNAP private key: expected an RSA key in PKCS#8 or PKCS#1 (PEM or bare base64)")
 	errKeyIsPublic    = errors.New("invalid SNAP private key: this is a public key; paste the RSA private key")
+	errKeyEncrypted   = errors.New("invalid SNAP private key: encrypted keys are not supported; export it unencrypted (e.g. openssl pkcs8 -topk8 -nocrypt)")
 )
 
 func errKeyNotRSA(kind string) error {
@@ -69,6 +73,9 @@ func errKeyNotRSA(kind string) error {
 }
 
 func parseRSAPrivateKey(raw string) (*rsa.PrivateKey, error) {
+	if encryptedKeyRe.MatchString(raw) {
+		return nil, errKeyEncrypted
+	}
 	cleaned := pemBoundaryRe.ReplaceAllString(raw, "")
 	cleaned = whitespaceRe.ReplaceAllString(cleaned, "")
 	if cleaned == "" {
