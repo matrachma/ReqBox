@@ -422,21 +422,31 @@ func TestExecuteSNAPAsymmetricKeyFormatsAndErrors(t *testing.T) {
 		}
 	}
 
+	const (
+		msgEmpty       = "Invalid private key: it is empty."
+		msgNotDecoded  = "Invalid private key: not valid base64 or PEM."
+		msgWrongFormat = "Invalid private key: expected an RSA key in PKCS#8 or PKCS#1 (PEM or bare base64)."
+		msgPublicKey   = "Invalid private key: this is a public key; paste the RSA private key."
+		msgECKey       = "Invalid private key: must be RSA, got an EC key."
+		msgEd25519Key  = "Invalid private key: must be RSA, got an Ed25519 key."
+	)
 	errCases := []struct {
 		name        string
 		key         string
 		offset      string
+		wantExact   string
 		wantContain string
 	}{
-		{name: "empty key", key: "", wantContain: "empty"},
-		{name: "whitespace key", key: "  \n\t ", wantContain: "empty"},
-		{name: "headers only", key: "-----BEGIN PRIVATE KEY----------END PRIVATE KEY-----", wantContain: "empty"},
-		{name: "garbage key", key: "not-a-valid-key!", wantContain: "base64"},
-		{name: "bad DER bytes", key: "AQIDBAUG", wantContain: "private key"},
-		{name: "EC SEC1 key", key: testECSEC1PEM, wantContain: "RSA"},
-		{name: "EC PKCS#8 key", key: testECPKCS8PEM, wantContain: "RSA"},
-		{name: "Ed25519 PKCS#8 key", key: testEd25519PKCS8PEM, wantContain: "RSA"},
-		{name: "RSA public key", key: testRSAPubPEM, wantContain: "private key"},
+		{name: "empty key", key: "", wantExact: msgEmpty},
+		{name: "whitespace key", key: "  \n\t ", wantExact: msgEmpty},
+		{name: "headers only", key: "-----BEGIN PRIVATE KEY----------END PRIVATE KEY-----", wantExact: msgEmpty},
+		{name: "garbage key", key: "not-a-valid-key!", wantExact: msgNotDecoded},
+		{name: "bad DER bytes", key: "AQIDBAUG", wantExact: msgWrongFormat},
+		{name: "base64 text, not a key", key: "bm90LWEta2V5", wantExact: msgWrongFormat},
+		{name: "EC SEC1 key", key: testECSEC1PEM, wantExact: msgECKey},
+		{name: "EC PKCS#8 key", key: testECPKCS8PEM, wantExact: msgECKey},
+		{name: "Ed25519 PKCS#8 key", key: testEd25519PKCS8PEM, wantExact: msgEd25519Key},
+		{name: "RSA public key", key: testRSAPubPEM, wantExact: msgPublicKey},
 		{name: "invalid timestamp offset Z", key: testRSAPKCS8PEM, offset: "Z", wantContain: "offset"},
 	}
 
@@ -462,8 +472,14 @@ func TestExecuteSNAPAsymmetricKeyFormatsAndErrors(t *testing.T) {
 		if strings.Contains(strings.ToLower(out.Error), "signature mismatch") {
 			t.Fatalf("%s: error must not say signature mismatch: %q", tc.name, out.Error)
 		}
-		if !strings.Contains(strings.ToLower(out.Error), strings.ToLower(tc.wantContain)) {
+		if tc.wantExact != "" && out.Error != tc.wantExact {
+			t.Fatalf("%s: error = %q, want %q", tc.name, out.Error, tc.wantExact)
+		}
+		if tc.wantContain != "" && !strings.Contains(strings.ToLower(out.Error), strings.ToLower(tc.wantContain)) {
 			t.Fatalf("%s: error %q should mention %q", tc.name, out.Error, tc.wantContain)
+		}
+		if strings.Contains(out.Error, "asn1") || strings.ContainsAny(out.Error, "{}") {
+			t.Fatalf("%s: error leaks parser internals: %q", tc.name, out.Error)
 		}
 		var entry store.HistoryEntry
 		if hCode := call(t, c, "GET", ts.URL+"/api/history/"+itoa(out.HistoryID), nil, &entry); hCode != 200 || entry.Error != out.Error {
