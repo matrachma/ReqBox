@@ -201,7 +201,8 @@ func (s *Server) handleExportCode(w http.ResponseWriter, r *http.Request) {
 			writeStoreError(w, err)
 			return
 		}
-		spec = interpolate.New(env.VarMap()).Spec(spec)
+		execNow := s.clock()()
+		spec = interpolate.NewWithClock(env.VarMap(), func() time.Time { return execNow }).Spec(spec)
 	}
 	var opts exporters.ExportOptions
 	if strings.EqualFold(in.Format, "curl") {

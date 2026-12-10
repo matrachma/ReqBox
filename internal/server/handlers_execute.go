@@ -73,7 +73,8 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	resolver := interpolate.New(env.VarMap())
+	execNow := s.clock()()
+	resolver := interpolate.NewWithClock(env.VarMap(), func() time.Time { return execNow })
 	resolved := resolver.Spec(in.Request)
 	proxyMode, proxyURL, proxyLabel, proxyErr, err := s.resolveExecutionProxy(ctx, resolved)
 	if err != nil {

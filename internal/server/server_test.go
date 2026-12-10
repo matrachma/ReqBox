@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/matrachma/reqbox/internal/config"
 	"github.com/matrachma/reqbox/internal/db"
@@ -20,7 +22,7 @@ import (
 	"github.com/matrachma/reqbox/internal/store"
 )
 
-func newTestServer(t *testing.T, pin string) (*httptest.Server, *http.Client) {
+func newTestServer(t *testing.T, pin string, opts ...Option) (*httptest.Server, *http.Client) {
 	t.Helper()
 	d, err := db.Open(":memory:")
 	if err != nil {
@@ -34,7 +36,7 @@ func newTestServer(t *testing.T, pin string) (*httptest.Server, *http.Client) {
 		"assets/app-1.js":      {Data: []byte("console.log(1)")},
 		"manifest.webmanifest": {Data: []byte("{}")},
 	}
-	s, err := New(config.Config{PIN: pin}, store.New(d, 200), reg, assets, true)
+	s, err := New(config.Config{PIN: pin}, store.New(d, 200), reg, assets, true, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1150,5 +1152,177 @@ func TestCurlProxyExportImport(t *testing.T) {
 	call(t, c, "GET", ts.URL+"/api/proxies", nil, &proxies)
 	if len(proxies) != 2 {
 		t.Fatalf("proxies count = %d, want 2 (import must not create proxies)", len(proxies))
+	}
+}
+
+func TestExecuteDynamicVariablesAndClock(t *testing.T) {
+	type capturedReq struct {
+		uuid     string
+		digits10 string
+		digits20 string
+		ts       string
+		iso      string
+		body     map[string]string
+	}
+	var seen []capturedReq
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]string
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("target invalid json %q: %v", raw, err)
+		}
+		seen = append(seen, capturedReq{
+			uuid:     r.Header.Get("X-Request-Id"),
+			digits10: r.Header.Get("X-Digits-10"),
+			digits20: r.Header.Get("X-Digits-20"),
+			ts:       r.Header.Get("X-Ts"),
+			iso:      r.Header.Get("X-Iso"),
+			body:     body,
+		})
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, "ok")
+	}))
+	defer target.Close()
+
+	baseTime := time.Date(2026, 5, 1, 12, 30, 45, 0, time.FixedZone("WIB", 7*3600))
+	tick := 0
+	ts, c := newTestServer(t, "", WithClock(func() time.Time {
+		now := baseTime.Add(time.Duration(tick) * 10 * time.Second)
+		tick++
+		return now
+	}))
+
+	reqSpec := map[string]any{
+		"method": "POST",
+		"url":    target.URL + "/items?bad={{$randomDigits:0}}",
+		"headers": []map[string]any{
+			{"key": "X-Request-Id", "value": "{{$uuid}}"},
+			{"key": "X-Digits-10", "value": "{{$randomDigits:10}}"},
+			{"key": "X-Digits-20", "value": "{{$randomDigits:20}}"},
+			{"key": "X-Ts", "value": "{{$timestamp}}"},
+			{"key": "X-Iso", "value": "{{$isoTimestamp}}"},
+		},
+		"body": map[string]any{
+			"mode": "json",
+			"raw":  `{"id":"{{$uuid}}","digits20":"{{$randomDigits:20}}","ts":"{{$timestamp}}","iso":"{{$isoTimestamp}}","invalid":"{{$randomDigits:0}}"}`,
+		},
+	}
+
+	var out1 executeOutput
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{"request": reqSpec}, &out1); code != 200 || out1.Error != "" {
+		t.Fatalf("exec 1 = %d %+v", code, out1)
+	}
+	if len(out1.Unresolved) != 1 || out1.Unresolved[0] != "$randomDigits:0" {
+		t.Fatalf("exec 1 unresolved = %v, want [$randomDigits:0]", out1.Unresolved)
+	}
+
+	var out2 executeOutput
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{"request": reqSpec}, &out2); code != 200 || out2.Error != "" {
+		t.Fatalf("exec 2 = %d %+v", code, out2)
+	}
+
+	if len(seen) != 2 {
+		t.Fatalf("target hits = %d, want 2", len(seen))
+	}
+
+	uuidRe := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	digits10Re := regexp.MustCompile(`^[0-9]{10}$`)
+	digits20Re := regexp.MustCompile(`^[0-9]{20}$`)
+
+	// Execution 1: header and body values agree and match fixed clock.
+	r1 := seen[0]
+	if !uuidRe.MatchString(r1.uuid) || r1.body["id"] != r1.uuid {
+		t.Fatalf("exec 1 uuid mismatch: header=%q body=%q", r1.uuid, r1.body["id"])
+	}
+	if !digits10Re.MatchString(r1.digits10) || !digits20Re.MatchString(r1.digits20) || r1.body["digits20"] != r1.digits20 {
+		t.Fatalf("exec 1 digits mismatch: d10=%q d20=%q body=%q", r1.digits10, r1.digits20, r1.body["digits20"])
+	}
+	if r1.ts != "1777613445" || r1.body["ts"] != "1777613445" {
+		t.Fatalf("exec 1 timestamp: header=%q body=%q, want 1777613445", r1.ts, r1.body["ts"])
+	}
+	if r1.iso != "2026-05-01T05:30:45Z" || r1.body["iso"] != "2026-05-01T05:30:45Z" {
+		t.Fatalf("exec 1 isoTimestamp: header=%q body=%q, want 2026-05-01T05:30:45Z", r1.iso, r1.body["iso"])
+	}
+	if r1.body["invalid"] != "{{$randomDigits:0}}" {
+		t.Fatalf("exec 1 invalid digits = %q, want unresolved placeholder", r1.body["invalid"])
+	}
+
+	// Execution 2: fresh dynamic values and advanced pinned clock.
+	r2 := seen[1]
+	if !uuidRe.MatchString(r2.uuid) || r2.body["id"] != r2.uuid || r2.uuid == r1.uuid {
+		t.Fatalf("exec 2 uuid: r1=%q r2=%q body=%q", r1.uuid, r2.uuid, r2.body["id"])
+	}
+	if !digits20Re.MatchString(r2.digits20) || r2.body["digits20"] != r2.digits20 || r2.digits20 == r1.digits20 {
+		t.Fatalf("exec 2 digits20: r1=%q r2=%q body=%q", r1.digits20, r2.digits20, r2.body["digits20"])
+	}
+	if r2.ts != "1777613455" || r2.body["ts"] != "1777613455" {
+		t.Fatalf("exec 2 timestamp: header=%q body=%q, want 1777613455", r2.ts, r2.body["ts"])
+	}
+	if r2.iso != "2026-05-01T05:30:55Z" || r2.body["iso"] != "2026-05-01T05:30:55Z" {
+		t.Fatalf("exec 2 isoTimestamp: header=%q body=%q, want 2026-05-01T05:30:55Z", r2.iso, r2.body["iso"])
+	}
+
+	// History keeps unresolved spec placeholders intact.
+	var entry store.HistoryEntry
+	if code := call(t, c, "GET", ts.URL+"/api/history/"+itoa(out1.HistoryID), nil, &entry); code != 200 {
+		t.Fatalf("GET history = %d", code)
+	}
+	if !strings.Contains(entry.Request.Body.Raw, "{{$uuid}}") || !strings.Contains(entry.Request.Body.Raw, "{{$randomDigits:20}}") {
+		t.Fatalf("history stored resolved body: %q", entry.Request.Body.Raw)
+	}
+}
+
+func TestExportCodeDynamicVariablesAndClock(t *testing.T) {
+	baseTime := time.Date(2026, 5, 1, 12, 30, 45, 0, time.FixedZone("WIB", 7*3600))
+	tick := 0
+	ts, c := newTestServer(t, "", WithClock(func() time.Time {
+		now := baseTime.Add(time.Duration(tick) * 10 * time.Second)
+		tick++
+		return now
+	}))
+
+	reqSpec := map[string]any{
+		"method": "POST",
+		"url":    "https://api.example.com/items?id={{$uuid}}",
+		"headers": []map[string]any{
+			{"key": "X-Id", "value": "{{$uuid}}"},
+			{"key": "X-Ts", "value": "{{$timestamp}}"},
+			{"key": "X-Iso", "value": "{{$isoTimestamp}}"},
+		},
+		"body": map[string]any{
+			"mode": "json",
+			"raw":  `{"digits":"{{$randomDigits:12}}"}`,
+		},
+	}
+
+	var out1 map[string]string
+	if code := call(t, c, "POST", ts.URL+"/api/export/code", map[string]any{
+		"format":  "curl",
+		"resolve": true,
+		"request": reqSpec,
+	}, &out1); code != 200 {
+		t.Fatalf("export 1 = %d %+v", code, out1)
+	}
+	if !strings.Contains(out1["code"], "X-Ts: 1777613445") || !strings.Contains(out1["code"], "X-Iso: 2026-05-01T05:30:45Z") {
+		t.Fatalf("export 1 missing pinned clock values:\n%s", out1["code"])
+	}
+	uuidMatches := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`).FindAllString(out1["code"], -1)
+	if len(uuidMatches) != 2 || uuidMatches[0] != uuidMatches[1] {
+		t.Fatalf("export 1 UUIDs = %v, want 2 identical UUIDs in:\n%s", uuidMatches, out1["code"])
+	}
+	if !regexp.MustCompile(`"digits":"[0-9]{12}"`).MatchString(out1["code"]) {
+		t.Fatalf("export 1 missing 12 randomDigits:\n%s", out1["code"])
+	}
+
+	var out2 map[string]string
+	if code := call(t, c, "POST", ts.URL+"/api/export/code", map[string]any{
+		"format":  "curl",
+		"resolve": true,
+		"request": reqSpec,
+	}, &out2); code != 200 {
+		t.Fatalf("export 2 = %d %+v", code, out2)
+	}
+	if !strings.Contains(out2["code"], "X-Ts: 1777613455") || !strings.Contains(out2["code"], "X-Iso: 2026-05-01T05:30:55Z") {
+		t.Fatalf("export 2 missing advanced clock values:\n%s", out2["code"])
 	}
 }
