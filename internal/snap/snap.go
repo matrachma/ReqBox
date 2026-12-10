@@ -46,7 +46,7 @@ func Sign(spec model.RequestSpec, now time.Time, urlPath string) (model.RequestS
 	case model.SNAPModeSymmetric:
 		return signSymmetric(spec, ts, urlPath)
 	case model.SNAPModeAsymmetric:
-		return spec, nil, errors.New("SNAP asymmetric signing is not implemented yet")
+		return signAsymmetric(spec, ts)
 	default:
 		return spec, nil, fmt.Errorf("unsupported SNAP mode %q", mode)
 	}
