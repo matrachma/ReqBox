@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/hmac"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"database/sql"
@@ -277,11 +279,14 @@ func TestExecuteSNAPHistorySignatureTrace(t *testing.T) {
 		t.Fatalf("history did not preserve unresolved placeholders: %+v", entry.Request.Auth)
 	}
 
-	// 2. Non-SNAP execution omits signature from history detail.
-	_, plainOut := postExec(map[string]any{
+	// 2. Non-SNAP execution omits signature, sentHeaders and sentBody from execute and history detail.
+	rawPlainExec, plainOut := postExec(map[string]any{
 		"method": "GET",
 		"url":    target.URL + "/plain",
 	})
+	if strings.Contains(rawPlainExec, `"sentHeaders"`) || strings.Contains(rawPlainExec, `"sentBody"`) {
+		t.Fatalf("non-SNAP execute unexpectedly included sentHeaders/sentBody: %s", rawPlainExec)
+	}
 	plainResp, err := c.Get(ts.URL + "/api/history/" + itoa(plainOut.HistoryID))
 	if err != nil {
 		t.Fatal(err)
@@ -292,8 +297,8 @@ func TestExecuteSNAPHistorySignatureTrace(t *testing.T) {
 		t.Fatalf("non-SNAP history unexpected: code=%d body=%s", plainResp.StatusCode, rawPlainHist)
 	}
 
-	// 3. Signing error stores NULL signature; transport failure after signing preserves trace in history.
-	_, signErrOut := postExec(map[string]any{
+	// 3. Signing error stores NULL signature and omits sentHeaders; transport failure after signing preserves trace and returns sentHeaders without persisting them.
+	rawSignErrExec, signErrOut := postExec(map[string]any{
 		"method": "POST",
 		"url":    target.URL + "/bad-json",
 		"auth":   map[string]any{"type": model.AuthSNAP, "clientSecret": "{{clientSecret}}", "accessToken": "{{accessToken}}"},
@@ -301,6 +306,9 @@ func TestExecuteSNAPHistorySignatureTrace(t *testing.T) {
 	})
 	if signErrOut.Error == "" || signErrOut.Signature != nil || signErrOut.HistoryID == 0 {
 		t.Fatalf("signing error out = %+v", signErrOut)
+	}
+	if strings.Contains(rawSignErrExec, `"sentHeaders"`) || strings.Contains(rawSignErrExec, `"sentBody"`) {
+		t.Fatalf("signing error execute unexpectedly included sentHeaders/sentBody: %s", rawSignErrExec)
 	}
 	var signErrEntry store.HistoryEntry
 	if code := call(t, c, "GET", ts.URL+"/api/history/"+itoa(signErrOut.HistoryID), nil, &signErrEntry); code != 200 || signErrEntry.Signature != nil {
@@ -316,10 +324,24 @@ func TestExecuteSNAPHistorySignatureTrace(t *testing.T) {
 	if netErrOut.Error == "" || netErrOut.Signature == nil || netErrOut.HistoryID == 0 {
 		t.Fatalf("transport error out = %+v", netErrOut)
 	}
+	if len(netErrOut.SentHeaders) == 0 {
+		t.Fatalf("transport error after signing expected non-empty sentHeaders")
+	}
+	netErrHistResp, err := c.Get(ts.URL + "/api/history/" + itoa(netErrOut.HistoryID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawNetErrHist, _ := io.ReadAll(netErrHistResp.Body)
+	netErrHistResp.Body.Close()
+	if netErrHistResp.StatusCode != 200 || strings.Contains(string(rawNetErrHist), `"sentHeaders"`) || strings.Contains(string(rawNetErrHist), `"sentBody"`) {
+		t.Fatalf("transport error history unexpected sentHeaders/sentBody: code=%d body=%s", netErrHistResp.StatusCode, rawNetErrHist)
+	}
 	var netErrEntry store.HistoryEntry
-	if code := call(t, c, "GET", ts.URL+"/api/history/"+itoa(netErrOut.HistoryID), nil, &netErrEntry); code != 200 ||
-		netErrEntry.Signature == nil || !reflect.DeepEqual(netErrEntry.Signature, netErrOut.Signature) {
-		t.Fatalf("transport error history trace mismatch: %d %+v vs %+v", code, netErrEntry.Signature, netErrOut.Signature)
+	if err := json.Unmarshal(rawNetErrHist, &netErrEntry); err != nil {
+		t.Fatalf("decode transport error history: %v", err)
+	}
+	if netErrEntry.Signature == nil || !reflect.DeepEqual(netErrEntry.Signature, netErrOut.Signature) {
+		t.Fatalf("transport error history trace mismatch: %+v vs %+v", netErrEntry.Signature, netErrOut.Signature)
 	}
 
 	// 4. Older history entries created before migration 0004 (NULL signature) migrate and load cleanly.
@@ -505,6 +527,15 @@ func TestExecuteSNAPHistoryExcludesManualHeaderSecrets(t *testing.T) {
 			if gotManualHeaders[i] != manualSecret {
 				t.Fatalf("target got X-Manual-Secret = %q, want %q", gotManualHeaders[i], manualSecret)
 			}
+			var foundManual bool
+			for _, h := range out.SentHeaders {
+				if h == (executor.Header{Name: "X-Manual-Secret", Value: manualSecret}) {
+					foundManual = true
+				}
+			}
+			if !foundManual {
+				t.Fatalf("execute sentHeaders missing resolved X-Manual-Secret: %+v", out.SentHeaders)
+			}
 
 			histResp, err := c.Get(ts.URL + "/api/history/" + itoa(out.HistoryID))
 			if err != nil {
@@ -516,8 +547,10 @@ func TestExecuteSNAPHistoryExcludesManualHeaderSecrets(t *testing.T) {
 				t.Fatalf("GET /api/history/%d = %d: %s", out.HistoryID, histResp.StatusCode, rawHist)
 			}
 			rawHistStr := string(rawHist)
-			if strings.Contains(rawHistStr, `"signedCurl"`) {
-				t.Fatalf("history detail unexpectedly included signedCurl: %s", rawHistStr)
+			for _, forbiddenKey := range []string{`"signedCurl"`, `"sentHeaders"`, `"sentBody"`} {
+				if strings.Contains(rawHistStr, forbiddenKey) {
+					t.Fatalf("history detail unexpectedly included %s: %s", forbiddenKey, rawHistStr)
+				}
 			}
 			for _, secret := range []string{manualSecret, clientSecret, privateKey} {
 				if strings.Contains(rawHistStr, secret) {
@@ -595,4 +628,279 @@ func TestExecuteSNAPUnresolvedAuthWarnings(t *testing.T) {
 	if !reflect.DeepEqual(asymOut.Signature.Warnings, wantAsym) {
 		t.Fatalf("asym warnings = %+v, want %+v", asymOut.Signature.Warnings, wantAsym)
 	}
+}
+
+func TestExecuteSNAPSentHeadersMatchTarget(t *testing.T) {
+	const (
+		clientID     = "client-live-01"
+		partnerID    = "PARTNER-01"
+		clientSecret = "sent-headers-secret-xyz"
+		accessToken  = "sent-headers-token-xyz"
+	)
+	pubKey := parseTestRSAPublicKey(t)
+
+	var (
+		gotExternalID  string
+		gotPartnerID   string
+		gotContentType string
+		gotDisabled    string
+		gotTimestamp   string
+		gotClientKey   string
+		gotAuth        string
+		gotSignature   string
+		gotBody        string
+		verifiedSig    bool
+	)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		gotExternalID = r.Header.Get("X-EXTERNAL-ID")
+		gotPartnerID = r.Header.Get("X-PARTNER-ID")
+		gotContentType = r.Header.Get("Content-Type")
+		gotDisabled = r.Header.Get("X-Disabled")
+		gotTimestamp = r.Header.Get("X-TIMESTAMP")
+		gotClientKey = r.Header.Get("X-CLIENT-KEY")
+		gotAuth = r.Header.Get("Authorization")
+		gotSignature = r.Header.Get("X-SIGNATURE")
+
+		if r.URL.EscapedPath() == "/v1.0/transfer" {
+			bh := sha256.Sum256(raw)
+			sts := r.Method + ":" + r.URL.EscapedPath() + ":" + accessToken + ":" + hex.EncodeToString(bh[:]) + ":" + gotTimestamp
+			mac := hmac.New(sha512.New, []byte(clientSecret))
+			mac.Write([]byte(sts))
+			verifiedSig = gotSignature == hex.EncodeToString(mac.Sum(nil))
+		} else {
+			sts := clientID + "|" + gotTimestamp
+			h := sha256.Sum256([]byte(sts))
+			sigBytes, err := hex.DecodeString(gotSignature)
+			verifiedSig = err == nil && rsa.VerifyPKCS1v15(pubKey, crypto.SHA256, h[:], sigBytes) == nil
+		}
+
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer target.Close()
+
+	fixedNow := time.Date(2026, 9, 10, 4, 5, 6, 0, time.UTC)
+	const wantTS = "2026-09-10T11:05:06+07:00"
+	ts, c := newTestServer(t, "", WithClock(func() time.Time { return fixedNow }))
+
+	var env store.Environment
+	if code := call(t, c, "POST", ts.URL+"/api/environments", map[string]any{
+		"name": "snap-sent-headers",
+		"variables": []map[string]any{
+			{"key": "base", "value": target.URL, "secret": false},
+			{"key": "partnerId", "value": partnerID, "secret": false},
+			{"key": "clientId", "value": clientID, "secret": false},
+			{"key": "clientSecret", "value": clientSecret, "secret": true},
+			{"key": "privateKey", "value": testRSAPKCS8PEM, "secret": true},
+			{"key": "accessToken", "value": accessToken, "secret": true},
+		},
+	}, &env); code != 201 {
+		t.Fatalf("create env = %d", code)
+	}
+	if code := call(t, c, "PUT", ts.URL+"/api/environments/active", map[string]any{"id": env.ID}, nil); code != 200 {
+		t.Fatalf("set active env = %d", code)
+	}
+
+	assertAllDigits := func(t *testing.T, s string, wantLen int) {
+		t.Helper()
+		if len(s) != wantLen {
+			t.Fatalf("got %q (len %d), want len %d", s, len(s), wantLen)
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				t.Fatalf("got non-digit %q in %q", s[i], s)
+			}
+		}
+	}
+
+	t.Run("symmetric", func(t *testing.T) {
+		b, _ := json.Marshal(map[string]any{
+			"request": map[string]any{
+				"method": "POST",
+				"url":    "{{base}}/v1.0/transfer",
+				"headers": []map[string]any{
+					{"key": "Content-Type", "value": "application/json", "enabled": true},
+					{"key": "X-PARTNER-ID", "value": "{{partnerId}}", "enabled": true},
+					{"key": "X-EXTERNAL-ID", "value": "{{$randomDigits:20}}", "enabled": true},
+					{"key": "X-Disabled", "value": "{{$randomDigits:20}}", "enabled": false},
+					{"key": "X-TIMESTAMP", "value": "stale", "enabled": true},
+				},
+				"auth": map[string]any{
+					"type":         model.AuthSNAP,
+					"mode":         model.SNAPModeSymmetric,
+					"clientSecret": "{{clientSecret}}",
+					"accessToken":  "{{accessToken}}",
+				},
+				"body": map[string]any{
+					"mode": "json",
+					"raw":  "{\n  \"externalId\": \"{{$randomDigits:20}}\",\n  \"amount\": 100\n}",
+				},
+			},
+		})
+		httpReq, _ := http.NewRequest("POST", ts.URL+"/api/execute", bytes.NewReader(b))
+		httpReq.Header.Set("Content-Type", "application/json")
+		resp, err := c.Do(httpReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawExec, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		var out executeOutput
+		if err := json.Unmarshal(rawExec, &out); err != nil {
+			t.Fatalf("decode execute: %v (%s)", err, rawExec)
+		}
+		if resp.StatusCode != 200 || out.Error != "" || out.Signature == nil || out.HistoryID == 0 {
+			t.Fatalf("execute = %d %+v", resp.StatusCode, out)
+		}
+		if !verifiedSig {
+			t.Fatalf("target HMAC verification failed")
+		}
+		assertAllDigits(t, gotExternalID, 20)
+		if gotPartnerID != partnerID || gotContentType != "application/json" || gotDisabled != "" || gotTimestamp != wantTS || gotAuth != "Bearer "+accessToken {
+			t.Fatalf("target headers mismatch: partner=%q ct=%q disabled=%q ts=%q auth=%q", gotPartnerID, gotContentType, gotDisabled, gotTimestamp, gotAuth)
+		}
+		wantBody := `{"externalId":"` + gotExternalID + `","amount":100}`
+		if gotBody != wantBody {
+			t.Fatalf("target body = %q, want %q", gotBody, wantBody)
+		}
+		if out.Signature.MinifiedBody == nil || *out.Signature.MinifiedBody != gotBody {
+			t.Fatalf("trace.MinifiedBody = %v, want %q", out.Signature.MinifiedBody, gotBody)
+		}
+		if out.SentBody != nil || strings.Contains(string(rawExec), `"sentBody"`) {
+			t.Fatalf("symmetric execute unexpectedly included sentBody: %s", rawExec)
+		}
+
+		wantSentHeaders := []executor.Header{
+			{Name: "Content-Type", Value: "application/json"},
+			{Name: "X-PARTNER-ID", Value: partnerID},
+			{Name: "X-EXTERNAL-ID", Value: gotExternalID},
+			{Name: "X-TIMESTAMP", Value: wantTS},
+			{Name: "Authorization", Value: "Bearer " + accessToken},
+			{Name: "X-SIGNATURE", Value: gotSignature},
+		}
+		if !reflect.DeepEqual(out.SentHeaders, wantSentHeaders) {
+			t.Fatalf("out.SentHeaders =\n got: %+v\nwant: %+v", out.SentHeaders, wantSentHeaders)
+		}
+
+		histResp, err := c.Get(ts.URL + "/api/history/" + itoa(out.HistoryID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawHist, _ := io.ReadAll(histResp.Body)
+		histResp.Body.Close()
+		rawHistStr := string(rawHist)
+		if histResp.StatusCode != 200 || strings.Contains(rawHistStr, `"sentHeaders"`) || strings.Contains(rawHistStr, `"sentBody"`) {
+			t.Fatalf("history detail unexpected: %d %s", histResp.StatusCode, rawHistStr)
+		}
+		if strings.Contains(rawHistStr, clientSecret) {
+			t.Fatalf("history detail leaked secret: %s", rawHistStr)
+		}
+		var entry store.HistoryEntry
+		if err := json.Unmarshal(rawHist, &entry); err != nil {
+			t.Fatalf("decode history: %v", err)
+		}
+		if len(entry.Request.Headers) < 3 ||
+			entry.Request.Headers[1].Value != "{{partnerId}}" ||
+			entry.Request.Headers[2].Value != "{{$randomDigits:20}}" {
+			t.Fatalf("history request headers were not preserved unresolved: %+v", entry.Request.Headers)
+		}
+	})
+
+	t.Run("asymmetric", func(t *testing.T) {
+		b, _ := json.Marshal(map[string]any{
+			"request": map[string]any{
+				"method": "POST",
+				"url":    "{{base}}/v1.0/access-token/b2b",
+				"headers": []map[string]any{
+					{"key": "Content-Type", "value": "application/json", "enabled": true},
+					{"key": "X-PARTNER-ID", "value": "{{partnerId}}", "enabled": true},
+					{"key": "X-EXTERNAL-ID", "value": "{{$randomDigits:20}}", "enabled": true},
+					{"key": "X-CLIENT-KEY", "value": "stale", "enabled": true},
+					{"key": "X-Disabled", "value": "nope", "enabled": false},
+				},
+				"auth": map[string]any{
+					"type":       model.AuthSNAP,
+					"mode":       model.SNAPModeAsymmetric,
+					"clientId":   "{{clientId}}",
+					"privateKey": "{{privateKey}}",
+				},
+				"body": map[string]any{
+					"mode": "json",
+					"raw":  "{\n  \"grantType\": \"client_credentials\",\n  \"ref\": \"{{$randomDigits:20}}\"\n}",
+				},
+			},
+		})
+		httpReq, _ := http.NewRequest("POST", ts.URL+"/api/execute", bytes.NewReader(b))
+		httpReq.Header.Set("Content-Type", "application/json")
+		resp, err := c.Do(httpReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawExec, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		var out executeOutput
+		if err := json.Unmarshal(rawExec, &out); err != nil {
+			t.Fatalf("decode execute: %v (%s)", err, rawExec)
+		}
+		if resp.StatusCode != 200 || out.Error != "" || out.Signature == nil || out.HistoryID == 0 {
+			t.Fatalf("execute = %d %+v", resp.StatusCode, out)
+		}
+		if !verifiedSig {
+			t.Fatalf("target RSA verification failed")
+		}
+		assertAllDigits(t, gotExternalID, 20)
+		if gotPartnerID != partnerID || gotClientKey != clientID || gotDisabled != "" || gotTimestamp != wantTS {
+			t.Fatalf("target headers mismatch: partner=%q clientKey=%q disabled=%q ts=%q", gotPartnerID, gotClientKey, gotDisabled, gotTimestamp)
+		}
+		wantBody := "{\n  \"grantType\": \"client_credentials\",\n  \"ref\": \"" + gotExternalID + "\"\n}"
+		if gotBody != wantBody {
+			t.Fatalf("target body = %q, want %q", gotBody, wantBody)
+		}
+		if out.SentBody == nil || out.SentBody.Mode != model.BodyJSON || out.SentBody.Raw != gotBody {
+			t.Fatalf("out.SentBody = %+v, want Raw=%q", out.SentBody, gotBody)
+		}
+
+		wantSentHeaders := []executor.Header{
+			{Name: "Content-Type", Value: "application/json"},
+			{Name: "X-PARTNER-ID", Value: partnerID},
+			{Name: "X-EXTERNAL-ID", Value: gotExternalID},
+			{Name: "X-TIMESTAMP", Value: wantTS},
+			{Name: "X-CLIENT-KEY", Value: clientID},
+			{Name: "X-SIGNATURE", Value: gotSignature},
+		}
+		if !reflect.DeepEqual(out.SentHeaders, wantSentHeaders) {
+			t.Fatalf("out.SentHeaders =\n got: %+v\nwant: %+v", out.SentHeaders, wantSentHeaders)
+		}
+
+		histResp, err := c.Get(ts.URL + "/api/history/" + itoa(out.HistoryID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawHist, _ := io.ReadAll(histResp.Body)
+		histResp.Body.Close()
+		rawHistStr := string(rawHist)
+		if histResp.StatusCode != 200 || strings.Contains(rawHistStr, `"sentHeaders"`) || strings.Contains(rawHistStr, `"sentBody"`) {
+			t.Fatalf("history detail unexpected: %d %s", histResp.StatusCode, rawHistStr)
+		}
+		const keySnippet = "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSi"
+		if strings.Contains(rawHistStr, keySnippet) {
+			t.Fatalf("history detail leaked privateKey: %s", rawHistStr)
+		}
+		var entry store.HistoryEntry
+		if err := json.Unmarshal(rawHist, &entry); err != nil {
+			t.Fatalf("decode history: %v", err)
+		}
+		if len(entry.Request.Headers) < 3 ||
+			entry.Request.Headers[1].Value != "{{partnerId}}" ||
+			entry.Request.Headers[2].Value != "{{$randomDigits:20}}" {
+			t.Fatalf("history request headers were not preserved unresolved: %+v", entry.Request.Headers)
+		}
+		if !strings.Contains(entry.Request.Body.Raw, "{{$randomDigits:20}}") {
+			t.Fatalf("history request body was not preserved unresolved: %q", entry.Request.Body.Raw)
+		}
+	})
 }

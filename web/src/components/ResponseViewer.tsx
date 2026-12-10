@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Check, Copy, Download, Loader2, Radio, Search, Variable, X } from 'lucide-react'
-import type { ExecResponse, ExecuteResult, RequestSpec, SignatureTrace } from '../types'
+import type { Body, ExecResponse, ExecuteResult, Header, RequestSpec, SignatureTrace } from '../types'
 import {
   base64ToBytes,
   bodyKind,
@@ -69,7 +69,14 @@ export function ResultView({ result, spec }: { result: ExecuteResult; spec?: Req
         </div>
         {result.signature && (
           <div className="border-t border-line">
-            <SignatureView sig={result.signature} spec={spec} resolvedUrl={result.resolvedUrl} embedded />
+            <SignatureView
+              sig={result.signature}
+              spec={spec}
+              resolvedUrl={result.resolvedUrl}
+              sentHeaders={result.sentHeaders}
+              sentBody={result.sentBody}
+              embedded
+            />
           </div>
         )}
       </div>
@@ -94,7 +101,13 @@ export function ResultView({ result, spec }: { result: ExecuteResult; spec?: Req
         {tab === 'timing' && <TimingView r={r} proxy={result.proxy} />}
         {tab === 'vars' && <VarsView result={result} />}
         {tab === 'signature' && result.signature && (
-          <SignatureView sig={result.signature} spec={spec} resolvedUrl={result.resolvedUrl} />
+          <SignatureView
+            sig={result.signature}
+            spec={spec}
+            resolvedUrl={result.resolvedUrl}
+            sentHeaders={result.sentHeaders}
+            sentBody={result.sentBody}
+          />
         )}
       </div>
     </div>
@@ -392,26 +405,32 @@ export function SignatureView({
   sig,
   spec,
   resolvedUrl,
+  sentHeaders,
+  sentBody,
   embedded = false,
 }: {
   sig: SignatureTrace
   spec?: RequestSpec
   resolvedUrl?: string
+  sentHeaders?: Header[]
+  sentBody?: Body
   embedded?: boolean
 }) {
   const [curlCopied, setCurlCopied] = useState(false)
   const warnings = sig.warnings ?? []
   const targetUrl = resolvedUrl || spec?.url || ''
+  const fromHistory = sentHeaders === undefined
   const signedCurl = useMemo(() => {
     if (!targetUrl) return ''
     return buildSignedCurl({
       method: spec?.method || 'GET',
       url: targetUrl,
       headers: spec?.headers ?? [],
-      body: spec?.body,
+      sentHeaders,
+      body: sentBody ?? spec?.body,
       signature: sig,
     })
-  }, [sig, spec, targetUrl])
+  }, [sig, spec, targetUrl, sentHeaders, sentBody])
 
   const copyCurl = async () => {
     if (!signedCurl) return
@@ -423,16 +442,23 @@ export function SignatureView({
 
   return (
     <div className={cx('flex flex-col gap-4 p-3', !embedded && 'min-h-0 flex-1 overflow-auto')}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="mono rounded-full border border-line bg-panel-2 px-2.5 py-0.5 text-xs font-medium">{sig.mode}</span>
-          <span className="mono text-xs break-all text-muted">{sig.timestamp}</span>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="mono rounded-full border border-line bg-panel-2 px-2.5 py-0.5 text-xs font-medium">{sig.mode}</span>
+            <span className="mono text-xs break-all text-muted">{sig.timestamp}</span>
+          </div>
+          {signedCurl && (
+            <button type="button" className="btn-outline text-xs" onClick={copyCurl}>
+              {curlCopied ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
+              <span>{curlCopied ? 'Copied cURL' : 'Copy as signed cURL'}</span>
+            </button>
+          )}
         </div>
-        {signedCurl && (
-          <button type="button" className="btn-outline text-xs" onClick={copyCurl}>
-            {curlCopied ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
-            <span>{curlCopied ? 'Copied cURL' : 'Copy as signed cURL'}</span>
-          </button>
+        {signedCurl && fromHistory && (
+          <p className="text-xs text-muted">
+            Signed cURL: variables not resolved (history doesn&apos;t store resolved values).
+          </p>
         )}
       </div>
 

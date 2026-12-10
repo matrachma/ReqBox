@@ -1,3 +1,4 @@
+import { createHash, createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -460,7 +461,100 @@ describe('buildSignedCurl', () => {
     expect(asym).not.toContain('stale-key')
   })
 
-  it('replays generated signed cURL against an HTTP server with matching method, headers, and minified body', async () => {
+  it('prefers resolved sentHeaders for live execution and falls back to headers when omitted (history)', () => {
+    const trace = {
+      mode: 'symmetric' as const,
+      timestamp: '2026-09-10T11:05:06+07:00',
+      stringToSign: 'POST:/v1.0/transfer:tok:hash:2026-09-10T11:05:06+07:00',
+      bodyHash: 'hash',
+      minifiedBody: '{"amount":100}',
+      generatedHeaders: [
+        { name: 'X-TIMESTAMP', value: '2026-09-10T11:05:06+07:00' },
+        { name: 'Authorization', value: 'Bearer tok' },
+        { name: 'X-SIGNATURE', value: 'sig-hex' },
+      ],
+    }
+    const unresolvedHeaders = [
+      { key: 'Content-Type', value: 'application/json', enabled: true },
+      { key: 'X-PARTNER-ID', value: '{{partnerId}}', enabled: true },
+      { key: 'X-EXTERNAL-ID', value: '{{$randomDigits:20}}', enabled: true },
+      { key: 'X-TIMESTAMP', value: 'stale', enabled: true },
+    ]
+
+    const liveCmd = buildSignedCurl({
+      method: 'POST',
+      url: 'https://bank.test/v1.0/transfer',
+      headers: unresolvedHeaders,
+      sentHeaders: [
+        { name: 'Content-Type', value: 'application/json' },
+        { name: 'X-PARTNER-ID', value: 'PARTNER-01' },
+        { name: 'X-EXTERNAL-ID', value: '04829173650192837465' },
+        { name: 'X-TIMESTAMP', value: '2026-09-10T11:05:06+07:00' },
+        { name: 'Authorization', value: 'Bearer tok' },
+        { name: 'X-SIGNATURE', value: 'sig-hex' },
+      ],
+      signature: trace,
+    })
+    expect(liveCmd).toContain("-H 'X-PARTNER-ID: PARTNER-01'")
+    expect(liveCmd).toContain("-H 'X-EXTERNAL-ID: 04829173650192837465'")
+    expect(liveCmd).not.toContain('{{partnerId}}')
+    expect(liveCmd).not.toContain('{{$randomDigits:20}}')
+    expect(liveCmd).not.toContain('stale')
+
+    const historyCmd = buildSignedCurl({
+      method: 'POST',
+      url: 'https://bank.test/v1.0/transfer',
+      headers: unresolvedHeaders,
+      signature: trace,
+    })
+    expect(historyCmd).toContain("-H 'X-PARTNER-ID: {{partnerId}}'")
+    expect(historyCmd).toContain("-H 'X-EXTERNAL-ID: {{$randomDigits:20}}'")
+    expect(historyCmd).toContain("-H 'X-SIGNATURE: sig-hex'")
+    expect(historyCmd).not.toContain('stale')
+  })
+
+  it('uses resolved sentBody for asymmetric live execution and spec body when omitted', () => {
+    const trace = {
+      mode: 'asymmetric' as const,
+      timestamp: '2026-09-10T11:05:06+07:00',
+      stringToSign: 'cid|2026-09-10T11:05:06+07:00',
+      generatedHeaders: [
+        { name: 'X-TIMESTAMP', value: '2026-09-10T11:05:06+07:00' },
+        { name: 'X-CLIENT-KEY', value: 'cid' },
+        { name: 'X-SIGNATURE', value: 'rsa-sig' },
+      ],
+    }
+
+    const liveCmd = buildSignedCurl({
+      method: 'POST',
+      url: 'https://bank.test/v1.0/access-token/b2b',
+      sentHeaders: trace.generatedHeaders,
+      body: { mode: 'json', raw: '{"grantType":"client_credentials","ref":"1234567890"}' },
+      signature: trace,
+    })
+    expect(liveCmd).toContain(`--data-raw '{"grantType":"client_credentials","ref":"1234567890"}'`)
+
+    const histCmd = buildSignedCurl({
+      method: 'POST',
+      url: 'https://bank.test/v1.0/access-token/b2b',
+      headers: [],
+      body: { mode: 'json', raw: '{"grantType":"client_credentials","ref":"{{$randomDigits:10}}"}' },
+      signature: trace,
+    })
+    expect(histCmd).toContain(`--data-raw '{"grantType":"client_credentials","ref":"{{$randomDigits:10}}"}'`)
+  })
+
+  it('replays generated signed cURL with resolved dynamic header against an HTTP server and matches HMAC signature', async () => {
+    const clientSecret = 'replay-secret-123'
+    const accessToken = 'replay-token-abc'
+    const ts = '2026-09-10T11:05:06+07:00'
+    const resolvedPartnerId = 'PARTNER-01'
+    const resolvedExternalId = '04829173650192837465'
+    const minifiedBody = `{"externalId":"${resolvedExternalId}","note":"it's ok","amount":100}`
+    const bodyHash = createHash('sha256').update(minifiedBody).digest('hex')
+    const stringToSign = `POST:/v1.0/debit/transfer:${accessToken}:${bodyHash}:${ts}`
+    const sigHex = createHmac('sha512', clientSecret).update(stringToSign).digest('hex')
+
     let received: { method?: string; url?: string; headers: Record<string, string | string[] | undefined>; body: string } | null = null
     const server = createServer((req, res) => {
       const chunks: Buffer[] = []
@@ -485,23 +579,33 @@ describe('buildSignedCurl', () => {
         url: `http://127.0.0.1:${port}/v1.0/debit/transfer?foo=bar`,
         headers: [
           { key: 'Content-Type', value: 'application/json', enabled: true },
-          { key: 'X-PARTNER-ID', value: 'PARTNER-01', enabled: true },
+          { key: 'X-PARTNER-ID', value: '{{partnerId}}', enabled: true },
+          { key: 'X-EXTERNAL-ID', value: '{{$randomDigits:20}}', enabled: true },
           { key: 'X-TIMESTAMP', value: 'stale', enabled: true },
         ],
-        body: { mode: 'json', raw: "{\n  \"note\": \"it's ok\",\n  \"amount\": 100\n}" },
+        sentHeaders: [
+          { name: 'Content-Type', value: 'application/json' },
+          { name: 'X-PARTNER-ID', value: resolvedPartnerId },
+          { name: 'X-EXTERNAL-ID', value: resolvedExternalId },
+          { name: 'X-TIMESTAMP', value: ts },
+          { name: 'Authorization', value: `Bearer ${accessToken}` },
+          { name: 'X-SIGNATURE', value: sigHex },
+        ],
+        body: { mode: 'json', raw: '{\n  "externalId": "{{$randomDigits:20}}",\n  "note": "it\'s ok",\n  "amount": 100\n}' },
         signature: {
           mode: 'symmetric',
-          timestamp: '2026-09-10T11:05:06+07:00',
-          stringToSign: 'POST:/v1.0/debit/transfer:tok:hash:2026-09-10T11:05:06+07:00',
-          bodyHash: 'hash',
-          minifiedBody: '{"note":"it\'s ok","amount":100}',
+          timestamp: ts,
+          stringToSign,
+          bodyHash,
+          minifiedBody,
           generatedHeaders: [
-            { name: 'X-TIMESTAMP', value: '2026-09-10T11:05:06+07:00' },
-            { name: 'Authorization', value: 'Bearer tok' },
-            { name: 'X-SIGNATURE', value: 'sig-hex' },
+            { name: 'X-TIMESTAMP', value: ts },
+            { name: 'Authorization', value: `Bearer ${accessToken}` },
+            { name: 'X-SIGNATURE', value: sigHex },
           ],
         },
       })
+      expect(cmd).not.toContain('{{')
       const execFileAsync = promisify(execFile)
       const { stdout } = await execFileAsync('sh', ['-c', cmd], {
         encoding: 'utf8',
@@ -512,12 +616,13 @@ describe('buildSignedCurl', () => {
       expect(received).toMatchObject({
         method: 'POST',
         url: '/v1.0/debit/transfer?foo=bar',
-        body: '{"note":"it\'s ok","amount":100}',
+        body: minifiedBody,
       })
-      expect(received!.headers['x-partner-id']).toBe('PARTNER-01')
-      expect(received!.headers['x-timestamp']).toBe('2026-09-10T11:05:06+07:00')
-      expect(received!.headers['authorization']).toBe('Bearer tok')
-      expect(received!.headers['x-signature']).toBe('sig-hex')
+      expect(received!.headers['x-partner-id']).toBe(resolvedPartnerId)
+      expect(received!.headers['x-external-id']).toBe(resolvedExternalId)
+      expect(received!.headers['x-timestamp']).toBe(ts)
+      expect(received!.headers['authorization']).toBe(`Bearer ${accessToken}`)
+      expect(received!.headers['x-signature']).toBe(sigHex)
       expect(received!.headers['content-type']).toBe('application/json')
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))

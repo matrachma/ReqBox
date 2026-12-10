@@ -41,6 +41,8 @@ type executeOutput struct {
 	ExtractError  string                `json:"extractError,omitempty"`
 	HistoryID     int64                 `json:"historyId,omitempty"`
 	Signature     *model.SignatureTrace `json:"signature,omitempty"`
+	SentHeaders   []executor.Header     `json:"sentHeaders,omitempty"`
+	SentBody      *model.Body           `json:"sentBody,omitempty"`
 }
 
 // envFor returns the requested (or active) environment, or nil.
@@ -100,6 +102,10 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 				appendUnresolvedSNAPAuthWarnings(trace, in.Request.Auth, resolver)
 				resolved = signedSpec
 				out.Signature = trace
+				out.SentHeaders = collectSentHeaders(resolved.Headers)
+				if trace.MinifiedBody == nil {
+					out.SentBody = sanitizedSentBody(resolved.Method, resolved.Body)
+				}
 			}
 		}
 	}
@@ -311,4 +317,36 @@ func appendUnresolvedSNAPAuthWarnings(trace *model.SignatureTrace, rawAuth model
 			})
 		}
 	}
+}
+
+func collectSentHeaders(headers []model.KV) []executor.Header {
+	var out []executor.Header
+	for _, h := range headers {
+		k := strings.TrimSpace(h.Key)
+		if !h.Enabled || k == "" {
+			continue
+		}
+		out = append(out, executor.Header{Name: k, Value: h.Value})
+	}
+	return out
+}
+
+func sanitizedSentBody(method string, b model.Body) *model.Body {
+	if method == http.MethodHead || b.Mode == "" || b.Mode == model.BodyNone {
+		return nil
+	}
+	cp := b
+	if b.Form != nil {
+		cp.Form = append([]model.KV(nil), b.Form...)
+	}
+	if b.Multipart != nil {
+		cp.Multipart = make([]model.MultipartField, len(b.Multipart))
+		for i, f := range b.Multipart {
+			if f.Type == "file" {
+				f.Value = ""
+			}
+			cp.Multipart[i] = f
+		}
+	}
+	return &cp
 }

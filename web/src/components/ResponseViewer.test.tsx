@@ -130,15 +130,90 @@ describe('ResponseViewer SNAP signature trace', () => {
     expect(asymHtml).not.toContain('Body hash')
     expect(asymHtml).not.toContain('Minified body')
     expect(asymHtml).toContain('Copy as signed cURL')
+    const sampleSentHeaders = [
+      { name: 'X-PARTNER-ID', value: 'p1' },
+      { name: 'X-TIMESTAMP', value: '2026-08-01T12:00:00+07:00' },
+      { name: 'Authorization', value: 'Bearer tok123' },
+      { name: 'X-SIGNATURE', value: 'deadbeef' },
+    ]
+    const liveHtml = renderToStaticMarkup(
+      <SignatureView sig={sampleTrace} spec={sampleSpec} resolvedUrl="https://bank.test/v1/pay" sentHeaders={sampleSentHeaders} />,
+    )
+    expect(liveHtml).toContain('Copy as signed cURL')
+    expect(liveHtml).not.toContain('variables not resolved')
+
+    const historyHtml = renderToStaticMarkup(
+      <SignatureView sig={sampleTrace} spec={sampleSpec} resolvedUrl="https://bank.test/v1/pay" />,
+    )
+    expect(historyHtml).toContain('Copy as signed cURL')
+    expect(historyHtml).toContain('variables not resolved')
+    expect(historyHtml).toContain('history doesn&#x27;t store resolved values')
+
+    const liveResultHtml = renderToStaticMarkup(
+      <ResultView
+        result={{
+          response: null,
+          error: 'connection failed',
+          resolvedUrl: 'https://bank.test/v1/pay',
+          unresolved: [],
+          extracted: [],
+          signature: sampleTrace,
+          sentHeaders: sampleSentHeaders,
+        }}
+        spec={sampleSpec}
+      />,
+    )
+    expect(liveResultHtml).toContain('Copy as signed cURL')
+    expect(liveResultHtml).not.toContain('variables not resolved')
+
+    const historyResultHtml = renderToStaticMarkup(
+      <ResultView
+        result={{
+          response: null,
+          error: 'connection failed',
+          resolvedUrl: 'https://bank.test/v1/pay',
+          unresolved: [],
+          extracted: [],
+          signature: sampleTrace,
+        }}
+        spec={sampleSpec}
+      />,
+    )
+    expect(historyResultHtml).toContain('Copy as signed cURL')
+    expect(historyResultHtml).toContain('variables not resolved')
   })
 
-  it('passes signature trace and resultSpec into store when reopening a history entry', async () => {
+  it('keeps sentHeaders/sentBody for live send and omits them when reopening a history entry', async () => {
     const storeMap = new Map<string, string>()
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => storeMap.get(k) ?? null,
       setItem: (k: string, v: string) => storeMap.set(k, v),
       removeItem: (k: string) => storeMap.delete(k),
     })
+
+    const liveSentHeaders = [
+      { name: 'X-EXTERNAL-ID', value: '04829173650192837465' },
+      { name: 'X-TIMESTAMP', value: '2026-08-01T12:00:00+07:00' },
+      { name: 'Authorization', value: 'Bearer tok123' },
+      { name: 'X-SIGNATURE', value: 'deadbeef' },
+    ]
+    useApp.getState().newRequest({
+      ...sampleSpec,
+      headers: [{ key: 'X-EXTERNAL-ID', value: '{{$randomDigits:20}}', enabled: true }],
+    })
+    vi.spyOn(api, 'execute').mockResolvedValueOnce({
+      response: okResponse,
+      resolvedUrl: 'https://bank.test/v1/pay',
+      unresolved: [],
+      extracted: [],
+      historyId: 42,
+      signature: sampleTrace,
+      sentHeaders: liveSentHeaders,
+    })
+    await useApp.getState().send()
+    expect(useApp.getState().result?.sentHeaders).toEqual(liveSentHeaders)
+    expect(useApp.getState().resultSpec?.headers[0].value).toBe('{{$randomDigits:20}}')
+
     const entry: HistoryEntry = {
       id: 42,
       requestId: null,
@@ -153,7 +228,7 @@ describe('ResponseViewer SNAP signature trace', () => {
         method: 'POST',
         url: 'https://bank.test/v1/pay',
         params: [],
-        headers: [],
+        headers: [{ key: 'X-EXTERNAL-ID', value: '{{$randomDigits:20}}', enabled: true }],
         auth: { type: 'snap', mode: 'symmetric', timestampOffset: '+07:00' },
         body: { mode: 'json', raw: '{"note":""}' },
         options: { timeoutMs: 30000, followRedirects: true, verifySSL: true, proxy: '' },
@@ -166,6 +241,8 @@ describe('ResponseViewer SNAP signature trace', () => {
 
     await useApp.getState().openHistory(42)
     expect(useApp.getState().result?.signature).toEqual(sampleTrace)
+    expect(useApp.getState().result?.sentHeaders).toBeUndefined()
+    expect(useApp.getState().result?.sentBody).toBeUndefined()
     expect(useApp.getState().resultSpec?.auth.type).toBe('snap')
     expect(useApp.getState().mobilePane).toBe('response')
 

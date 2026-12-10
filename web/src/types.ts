@@ -71,6 +71,11 @@ export interface RequestSpec {
   extractions: Extraction[]
 }
 
+export interface Header {
+  name: string
+  value: string
+}
+
 export interface ResponseHeader {
   name: string
   value: string
@@ -143,6 +148,8 @@ export interface ExecuteResult {
   extractError?: string
   historyId?: number
   signature?: SignatureTrace
+  sentHeaders?: Header[]
+  sentBody?: Body
 }
 
 export interface RequestSummary {

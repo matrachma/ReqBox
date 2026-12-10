@@ -1,4 +1,4 @@
-import type { Auth, Body, KV, SignatureTrace, SNAPMode } from '../types'
+import type { Auth, Body, Header, KV, SignatureTrace, SNAPMode } from '../types'
 import { normalizeSnapAuth } from './spec'
 
 export const SNAP_TEMPLATE_HEADERS: readonly KV[] = [
@@ -40,7 +40,8 @@ function shellQuote(s: string): string {
 export function buildSignedCurl(input: {
   method: string
   url: string
-  headers: KV[]
+  headers?: KV[]
+  sentHeaders?: Header[]
   body?: Body
   signature: SignatureTrace
 }): string {
@@ -102,13 +103,21 @@ export function buildSignedCurl(input: {
   }
 
   const headers: { key: string; value: string }[] = []
-  for (const h of input.headers) {
-    const k = h.key.trim()
-    if (!h.enabled || k === '' || genNames.has(k.toLowerCase())) continue
-    headers.push({ key: k, value: h.value })
-  }
-  for (const h of gen) {
-    headers.push({ key: h.name, value: h.value })
+  if (input.sentHeaders !== undefined) {
+    for (const h of input.sentHeaders) {
+      const k = h.name.trim()
+      if (k === '') continue
+      headers.push({ key: k, value: h.value })
+    }
+  } else {
+    for (const h of input.headers ?? []) {
+      const k = h.key.trim()
+      if (!h.enabled || k === '' || genNames.has(k.toLowerCase())) continue
+      headers.push({ key: k, value: h.value })
+    }
+    for (const h of gen) {
+      headers.push({ key: h.name, value: h.value })
+    }
   }
   if (bodyContentType && !headers.some((h) => h.key.trim().toLowerCase() === 'content-type')) {
     headers.push({ key: 'Content-Type', value: bodyContentType })
