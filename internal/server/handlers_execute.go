@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/matrachma/reqbox/internal/executor"
+	"github.com/matrachma/reqbox/internal/exporters"
 	"github.com/matrachma/reqbox/internal/extract"
 	"github.com/matrachma/reqbox/internal/interpolate"
 	"github.com/matrachma/reqbox/internal/model"
@@ -98,6 +99,7 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 			if signErr != nil {
 				out.Error = signErr.Error()
 			} else {
+				trace.SignedCurl = buildSignedCurl(signedSpec, u)
 				resolved = signedSpec
 				out.Signature = trace
 			}
@@ -142,6 +144,7 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 			Request:   in.Request,
 			Error:     out.Error,
 			Proxy:     out.Proxy,
+			Signature: out.Signature,
 		}
 		if resp != nil {
 			h.Status = resp.Status
@@ -280,4 +283,16 @@ func historySnapshot(resp *executor.Response) *executor.Response {
 		}
 	}
 	return &snap
+}
+
+// buildSignedCurl renders a standalone cURL command matching the signed request
+// actually sent on the wire, without proxy flags or signing secrets.
+func buildSignedCurl(signedSpec model.RequestSpec, builtURL *url.URL) string {
+	curlSpec := signedSpec
+	curlSpec.URL = builtURL.String()
+	curlSpec.Auth = model.Auth{Type: model.AuthNone}
+	if curlSpec.Method == http.MethodHead {
+		curlSpec.Body = model.Body{Mode: model.BodyNone}
+	}
+	return exporters.Curl(curlSpec)
 }
