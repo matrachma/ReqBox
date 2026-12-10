@@ -698,3 +698,40 @@ func TestExecuteSNAPAsymmetricTokenToSymmetricFlow(t *testing.T) {
 		t.Fatalf("txOut.Signature = %+v", txOut.Signature)
 	}
 }
+
+func TestExecuteSNAPAsymmetricMixedCaseMode(t *testing.T) {
+	pubKey := parseTestRSAPublicKey(t)
+	var verified bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sigBytes, err := hex.DecodeString(r.Header.Get("X-SIGNATURE"))
+		if err == nil {
+			sts := r.Header.Get("X-CLIENT-KEY") + "|" + r.Header.Get("X-TIMESTAMP")
+			sum := sha256.Sum256([]byte(sts))
+			verified = rsa.VerifyPKCS1v15(pubKey, crypto.SHA256, sum[:], sigBytes) == nil
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	fixedNow := time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC)
+	ts, c := newTestServer(t, "", WithClock(func() time.Time { return fixedNow }))
+
+	var out executeOutput
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method": "POST",
+			"url":    target.URL + "/token",
+			"auth": map[string]any{
+				"type":       model.AuthSNAP,
+				"mode":       "  Asymmetric ",
+				"clientId":   "merchant-mixed-case",
+				"privateKey": testRSAPKCS8PEM,
+			},
+		},
+	}, &out); code != 200 || out.Error != "" || !verified {
+		t.Fatalf("mixed-case Asymmetric execute = %d verified=%v out=%+v", code, verified, out)
+	}
+	if out.Signature == nil || out.Signature.Mode != model.SNAPModeAsymmetric {
+		t.Fatalf("out.Signature = %+v, want asymmetric", out.Signature)
+	}
+}

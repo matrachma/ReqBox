@@ -163,7 +163,7 @@ function AuthTab() {
       set({ type })
     }
   }
-  const snapMode = auth.mode ?? 'symmetric'
+  const snapMode = auth.type === 'snap' ? normalizeSnapAuth(auth).mode! : 'symmetric'
 
   return (
     <div className="flex flex-col gap-4">

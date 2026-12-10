@@ -16,11 +16,14 @@ export function newSpec(): RequestSpec {
 
 /** Normalize SNAP auth fields, filling default mode and timestampOffset. */
 export function normalizeSnapAuth(auth: Partial<Auth>): Auth {
+  const trimmedMode = (auth.mode ?? '').trim()
+  const rawMode = trimmedMode.includes('{{') ? trimmedMode : trimmedMode.toLowerCase()
+  const rawOffset = (auth.timestampOffset ?? '').trim()
   return {
     ...auth,
     type: 'snap',
-    mode: (auth.mode?.trim() ? auth.mode : 'symmetric') as SNAPMode,
-    timestampOffset: auth.timestampOffset?.trim() ? auth.timestampOffset : '+07:00',
+    mode: (rawMode || 'symmetric') as SNAPMode,
+    timestampOffset: rawOffset || '+07:00',
   }
 }
 

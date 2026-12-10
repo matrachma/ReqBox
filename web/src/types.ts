@@ -130,7 +130,6 @@ export interface SignatureTrace {
   minifiedBody?: string
   generatedHeaders: SignatureHeader[]
   warnings?: SignatureWarning[]
-  signedCurl?: string
 }
 
 export interface ExecuteResult {

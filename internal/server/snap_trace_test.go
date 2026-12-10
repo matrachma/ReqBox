@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -23,7 +22,6 @@ import (
 	"github.com/matrachma/reqbox/internal/config"
 	"github.com/matrachma/reqbox/internal/db"
 	"github.com/matrachma/reqbox/internal/executor"
-	"github.com/matrachma/reqbox/internal/importers"
 	"github.com/matrachma/reqbox/internal/model"
 	"github.com/matrachma/reqbox/internal/store"
 )
@@ -400,84 +398,33 @@ func TestExecuteSNAPHistorySignatureTrace(t *testing.T) {
 	}
 }
 
-func TestExecuteSNAPSignedCurlReplay(t *testing.T) {
+func TestExecuteSNAPHistoryExcludesManualHeaderSecrets(t *testing.T) {
 	const (
-		secretVal     = "curl-replay-secret-xyz"
-		privateKeyVal = "-----BEGIN PRIVATE KEY-----\ncurl-private-key-xyz\n-----END PRIVATE KEY-----"
-		accessToken   = "curl-access-token-789"
+		manualSecret  = "top-secret-header-val-999"
+		clientSecret  = "trace-client-secret-999"
+		privateKey    = "-----BEGIN PRIVATE KEY-----\ntrace-private-key-999\n-----END PRIVATE KEY-----"
+		accessToken   = "trace-access-token-999"
 	)
 
-	type capturedRequest struct {
-		method      string
-		escapedPath string
-		rawQuery    string
-		body        string
-		headers     http.Header
-		verified    bool
-	}
-	var captured []capturedRequest
-
+	var gotManualHeaders []string
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		bh := sha256.Sum256(raw)
-		sts := r.Method + ":" + r.URL.EscapedPath() + ":" + accessToken + ":" + hex.EncodeToString(bh[:]) + ":" + r.Header.Get("X-TIMESTAMP")
-		mac := hmac.New(sha512.New, []byte(secretVal))
-		mac.Write([]byte(sts))
-		ok := r.Header.Get("X-SIGNATURE") == hex.EncodeToString(mac.Sum(nil))
-
-		captured = append(captured, capturedRequest{
-			method:      r.Method,
-			escapedPath: r.URL.EscapedPath(),
-			rawQuery:    r.URL.RawQuery,
-			body:        string(raw),
-			headers:     r.Header.Clone(),
-			verified:    ok,
-		})
-		if !ok {
-			http.Error(w, "invalid signature", http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
+		gotManualHeaders = append(gotManualHeaders, r.Header.Get("X-Manual-Secret"))
 		w.WriteHeader(http.StatusOK)
-		io.WriteString(w, `{"verified":true}`)
+		io.WriteString(w, `{"ok":true}`)
 	}))
 	defer target.Close()
-
-	// Fake proxy used during original execution; SignedCurl must NOT include -x flags.
-	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, r.RequestURI, r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		outReq.Header = r.Header.Clone()
-		resp, err := http.DefaultTransport.RoundTrip(outReq)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer resp.Body.Close()
-		for k, vs := range resp.Header {
-			for _, v := range vs {
-				w.Header().Add(k, v)
-			}
-		}
-		w.WriteHeader(resp.StatusCode)
-		io.Copy(w, resp.Body)
-	}))
-	defer proxyServer.Close()
 
 	fixedNow := time.Date(2026, 9, 10, 4, 5, 6, 0, time.UTC)
 	ts, c := newTestServer(t, "", WithClock(func() time.Time { return fixedNow }))
 
 	var env store.Environment
 	if code := call(t, c, "POST", ts.URL+"/api/environments", map[string]any{
-		"name": "curl-env",
+		"name": "snap-manual-secrets",
 		"variables": []map[string]any{
 			{"key": "base", "value": target.URL, "secret": false},
-			{"key": "partnerId", "value": "PARTNER-01", "secret": false},
-			{"key": "clientSecret", "value": secretVal, "secret": true},
-			{"key": "privateKey", "value": privateKeyVal, "secret": true},
+			{"key": "manualSecret", "value": manualSecret, "secret": true},
+			{"key": "clientSecret", "value": clientSecret, "secret": true},
+			{"key": "privateKey", "value": privateKey, "secret": true},
 			{"key": "accessToken", "value": accessToken, "secret": true},
 		},
 	}, &env); code != 201 {
@@ -487,90 +434,18 @@ func TestExecuteSNAPSignedCurlReplay(t *testing.T) {
 		t.Fatalf("set active env = %d", code)
 	}
 
-	var savedProxy store.Proxy
-	if code := call(t, c, "POST", ts.URL+"/api/proxies", map[string]any{
-		"name": "LocalProxy",
-		"url":  proxyServer.URL,
-	}, &savedProxy); code != 201 {
-		t.Fatalf("create proxy = %d", code)
-	}
-
-	assertSameRequest := func(t *testing.T, orig, replayed capturedRequest) {
-		t.Helper()
-		if !replayed.verified {
-			t.Fatalf("replayed request failed HMAC verification: %+v", replayed)
-		}
-		if replayed.method != orig.method ||
-			replayed.escapedPath != orig.escapedPath ||
-			replayed.rawQuery != orig.rawQuery ||
-			replayed.body != orig.body {
-			t.Fatalf("replayed request mismatch:\n got: %s %s?%s body=%q\nwant: %s %s?%s body=%q",
-				replayed.method, replayed.escapedPath, replayed.rawQuery, replayed.body,
-				orig.method, orig.escapedPath, orig.rawQuery, orig.body)
-		}
-		for _, hdr := range []string{"X-TIMESTAMP", "Authorization", "X-SIGNATURE", "X-PARTNER-ID", "X-EXTERNAL-ID"} {
-			if got, want := replayed.headers.Get(hdr), orig.headers.Get(hdr); got != want {
-				t.Errorf("replayed header %s = %q, want %q", hdr, got, want)
-			}
-		}
-		if origCT := orig.headers.Get("Content-Type"); origCT != "" {
-			if gotCT := replayed.headers.Get("Content-Type"); gotCT != origCT {
-				t.Errorf("replayed Content-Type = %q, want %q", gotCT, origCT)
-			}
-		}
-	}
-
 	cases := []struct {
 		name string
 		req  map[string]any
 	}{
 		{
-			name: "POST json with single quote and proxy",
+			name: "symmetric with secret manual header",
 			req: map[string]any{
 				"method": "POST",
-				"url":    "{{base}}/v1.0/debit/transfer?foo=bar&q=hello world",
+				"url":    "{{base}}/v1.0/transfer",
 				"headers": []map[string]any{
-					{"key": "Content-Type", "value": "application/json", "enabled": true},
-					{"key": "X-PARTNER-ID", "value": "{{partnerId}}", "enabled": true},
-					{"key": "X-EXTERNAL-ID", "value": "{{$randomDigits:12}}", "enabled": true},
-					{"key": "X-TIMESTAMP", "value": "stale", "enabled": true},
-					{"key": "X-SIGNATURE", "value": "stale", "enabled": true},
+					{"key": "X-Manual-Secret", "value": "{{manualSecret}}", "enabled": true},
 				},
-				"auth": map[string]any{
-					"type":         model.AuthSNAP,
-					"mode":         model.SNAPModeSymmetric,
-					"clientSecret": "{{clientSecret}}",
-					"privateKey":   "{{privateKey}}",
-					"accessToken":  "{{accessToken}}",
-				},
-				"body": map[string]any{
-					"mode": "json",
-					"raw":  "{\n  \"note\": \"it's ok\",\n  \"amount\": 100\n}",
-				},
-				"options": map[string]any{
-					"proxy": itoa(savedProxy.ID),
-				},
-			},
-		},
-		{
-			name: "PUT empty body",
-			req: map[string]any{
-				"method": "PUT",
-				"url":    "{{base}}/v1.0/status",
-				"auth": map[string]any{
-					"type":         model.AuthSNAP,
-					"mode":         model.SNAPModeSymmetric,
-					"clientSecret": "{{clientSecret}}",
-					"accessToken":  "{{accessToken}}",
-				},
-				"body": map[string]any{"mode": "none"},
-			},
-		},
-		{
-			name: "HEAD with ignored json body",
-			req: map[string]any{
-				"method": "HEAD",
-				"url":    "{{base}}/v1.0/ping",
 				"auth": map[string]any{
 					"type":         model.AuthSNAP,
 					"mode":         model.SNAPModeSymmetric,
@@ -579,62 +454,145 @@ func TestExecuteSNAPSignedCurlReplay(t *testing.T) {
 				},
 				"body": map[string]any{
 					"mode": "json",
-					"raw":  `{"ignored":true}`,
+					"raw":  `{"amount": 100}`,
+				},
+			},
+		},
+		{
+			name: "asymmetric failure/sign check with secret manual header",
+			req: map[string]any{
+				"method": "POST",
+				"url":    "{{base}}/v1.0/token",
+				"headers": []map[string]any{
+					{"key": "X-Manual-Secret", "value": "{{manualSecret}}", "enabled": true},
+				},
+				"auth": map[string]any{
+					"type":       model.AuthSNAP,
+					"mode":       model.SNAPModeAsymmetric,
+					"clientId":   "client-01",
+					"privateKey": testRSAPKCS8PEM,
+				},
+				"body": map[string]any{
+					"mode": "json",
+					"raw":  `{"grantType": "client_credentials"}`,
 				},
 			},
 		},
 	}
 
-	curlBin, curlErr := exec.LookPath("curl")
-	for _, tc := range cases {
+	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			captured = nil
-			var out executeOutput
-			if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{"request": tc.req}, &out); code != 200 || out.Error != "" || out.Response == nil || out.Response.Status != 200 {
-				t.Fatalf("execute = %d %+v", code, out)
-			}
-			if out.Signature == nil || out.Signature.SignedCurl == "" {
-				t.Fatalf("expected non-empty SignedCurl, got %+v", out.Signature)
-			}
-			sc := out.Signature.SignedCurl
-			if strings.Contains(sc, secretVal) || strings.Contains(sc, privateKeyVal) {
-				t.Fatalf("SignedCurl leaked secrets: %s", sc)
-			}
-			if strings.Contains(sc, " -x ") || strings.Contains(sc, "--proxy") {
-				t.Fatalf("SignedCurl must not include proxy flags: %s", sc)
-			}
-
-			var hist store.HistoryEntry
-			if code := call(t, c, "GET", ts.URL+"/api/history/"+itoa(out.HistoryID), nil, &hist); code != 200 || hist.Signature == nil || hist.Signature.SignedCurl != sc {
-				t.Fatalf("history SignedCurl mismatch: code=%d hist=%+v", code, hist.Signature)
-			}
-
-			orig := captured[0]
-
-			// Replay 1: parse via importers.ParseCurlWithProxy and re-execute as a plain (non-SNAP) request.
-			parsedSpec, proxyFlag, err := importers.ParseCurlWithProxy(sc)
+			b, _ := json.Marshal(map[string]any{"request": tc.req})
+			httpReq, _ := http.NewRequest("POST", ts.URL+"/api/execute", bytes.NewReader(b))
+			httpReq.Header.Set("Content-Type", "application/json")
+			resp, err := c.Do(httpReq)
 			if err != nil {
-				t.Fatalf("ParseCurlWithProxy(%s): %v", sc, err)
+				t.Fatal(err)
 			}
-			if proxyFlag != "" {
-				t.Fatalf("ParseCurlWithProxy found unexpected proxy flag %q in %s", proxyFlag, sc)
-			}
-			var replayOut executeOutput
-			if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{"request": parsedSpec}, &replayOut); code != 200 || replayOut.Error != "" || replayOut.Response == nil || replayOut.Response.Status != 200 {
-				t.Fatalf("replay via ParseCurl = %d %+v (curl=%s)", code, replayOut, sc)
-			}
-			assertSameRequest(t, orig, captured[1])
+			rawExec, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
 
-			// Replay 2: run real curl binary against target server.
-			if curlErr == nil && curlBin != "" {
-				cmd := exec.Command("sh", "-c", sc)
-				cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-				output, err := cmd.CombinedOutput()
-				if err != nil {
-					t.Fatalf("exec curl failed (%v): %s\ncurl cmd:\n%s", err, output, sc)
+			if strings.Contains(string(rawExec), `"signedCurl"`) {
+				t.Fatalf("execute output unexpectedly included signedCurl: %s", rawExec)
+			}
+			var out executeOutput
+			if err := json.Unmarshal(rawExec, &out); err != nil {
+				t.Fatalf("decode execute: %v (%s)", err, rawExec)
+			}
+			if resp.StatusCode != 200 || out.Error != "" || out.Signature == nil || out.HistoryID == 0 {
+				t.Fatalf("execute = %d %+v", resp.StatusCode, out)
+			}
+			if gotManualHeaders[i] != manualSecret {
+				t.Fatalf("target got X-Manual-Secret = %q, want %q", gotManualHeaders[i], manualSecret)
+			}
+
+			histResp, err := c.Get(ts.URL + "/api/history/" + itoa(out.HistoryID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawHist, _ := io.ReadAll(histResp.Body)
+			histResp.Body.Close()
+			if histResp.StatusCode != 200 {
+				t.Fatalf("GET /api/history/%d = %d: %s", out.HistoryID, histResp.StatusCode, rawHist)
+			}
+			rawHistStr := string(rawHist)
+			if strings.Contains(rawHistStr, `"signedCurl"`) {
+				t.Fatalf("history detail unexpectedly included signedCurl: %s", rawHistStr)
+			}
+			for _, secret := range []string{manualSecret, clientSecret, privateKey} {
+				if strings.Contains(rawHistStr, secret) {
+					t.Fatalf("history detail leaked secret %q: %s", secret, rawHistStr)
 				}
-				assertSameRequest(t, orig, captured[2])
+			}
+			var entry store.HistoryEntry
+			if err := json.Unmarshal(rawHist, &entry); err != nil {
+				t.Fatalf("decode history detail: %v", err)
+			}
+			if len(entry.Request.Headers) != 1 || entry.Request.Headers[0].Value != "{{manualSecret}}" {
+				t.Fatalf("history headers = %+v, want unresolved {{manualSecret}}", entry.Request.Headers)
 			}
 		})
+	}
+}
+
+func TestExecuteSNAPUnresolvedAuthWarnings(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer target.Close()
+
+	fixedNow := time.Date(2026, 9, 10, 4, 5, 6, 0, time.UTC)
+	ts, c := newTestServer(t, "", WithClock(func() time.Time { return fixedNow }))
+
+	var symOut executeOutput
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method": "POST",
+			"url":    target.URL + "/v1/pay",
+			"auth": map[string]any{
+				"type":         model.AuthSNAP,
+				"mode":         model.SNAPModeSymmetric,
+				"accessToken":  "{{missingToken}}",
+				"clientSecret": "{{missingSecret}}",
+			},
+			"body": map[string]any{"mode": "json", "raw": `{"ok":1}`},
+		},
+	}, &symOut); code != 200 || symOut.Error != "" || symOut.Signature == nil {
+		t.Fatalf("sym execute = %d %+v", code, symOut)
+	}
+	wantSym := []model.SignatureWarning{
+		{Path: "auth.accessToken", Message: "unresolved variable {{missingToken}} was signed literally"},
+		{Path: "auth.clientSecret", Message: "unresolved variable {{missingSecret}} was signed literally"},
+	}
+	if !reflect.DeepEqual(symOut.Signature.Warnings, wantSym) {
+		t.Fatalf("sym warnings = %+v, want %+v", symOut.Signature.Warnings, wantSym)
+	}
+	var symHist store.HistoryEntry
+	if code := call(t, c, "GET", ts.URL+"/api/history/"+itoa(symOut.HistoryID), nil, &symHist); code != 200 ||
+		symHist.Signature == nil || !reflect.DeepEqual(symHist.Signature.Warnings, wantSym) {
+		t.Fatalf("sym history warnings = %d %+v, want %+v", code, symHist.Signature, wantSym)
+	}
+
+	var asymOut executeOutput
+	if code := call(t, c, "POST", ts.URL+"/api/execute", map[string]any{
+		"request": map[string]any{
+			"method": "POST",
+			"url":    target.URL + "/v1/token",
+			"auth": map[string]any{
+				"type":       model.AuthSNAP,
+				"mode":       model.SNAPModeAsymmetric,
+				"clientId":   "{{missingClientId}}",
+				"privateKey": testRSAPKCS8PEM,
+			},
+		},
+	}, &asymOut); code != 200 || asymOut.Error != "" || asymOut.Signature == nil {
+		t.Fatalf("asym execute = %d %+v", code, asymOut)
+	}
+	wantAsym := []model.SignatureWarning{
+		{Path: "auth.clientId", Message: "unresolved variable {{missingClientId}} was signed literally"},
+	}
+	if !reflect.DeepEqual(asymOut.Signature.Warnings, wantAsym) {
+		t.Fatalf("asym warnings = %+v, want %+v", asymOut.Signature.Warnings, wantAsym)
 	}
 }

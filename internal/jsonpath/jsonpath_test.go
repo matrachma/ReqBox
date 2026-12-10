@@ -82,3 +82,34 @@ func TestCompileErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatMember(t *testing.T) {
+	cases := []struct {
+		parent, key, want string
+	}{
+		{"$", "access_token", "$.access_token"},
+		{"$.nested", "$id-1", "$.nested.$id-1"},
+		{"$.store", "weird key", "$.store['weird key']"},
+		{"$", "quote'key", `$['quote\'key']`},
+		{"$", `back\slash`, `$['back\\slash']`},
+		{"$", "line\nbreak\tcol\r", `$['line\nbreak\tcol\r']`},
+	}
+	for _, tc := range cases {
+		if got := FormatMember(tc.parent, tc.key); got != tc.want {
+			t.Errorf("FormatMember(%q, %q) = %q, want %q", tc.parent, tc.key, got, tc.want)
+		}
+	}
+
+	d := doc(t)
+	path := FormatMember(FormatMember(FormatMember("$", "store"), "weird key"), "x-y")
+	if path != "$.store['weird key'].x-y" {
+		t.Fatalf("built path = %q", path)
+	}
+	got, err := Query(d, path)
+	if err != nil {
+		t.Fatalf("Query(%q): %v", path, err)
+	}
+	if formatAll(got) != "true" {
+		t.Fatalf("Query(%q) = %v, want true", path, got)
+	}
+}

@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Check, Copy, Download, Loader2, Radio, Search, Variable, X } from 'lucide-react'
-import type { ExecResponse, ExecuteResult, SignatureTrace } from '../types'
+import type { ExecResponse, ExecuteResult, RequestSpec, SignatureTrace } from '../types'
 import {
   base64ToBytes,
   bodyKind,
@@ -13,6 +13,7 @@ import {
   tryParseJSON,
 } from '../lib/format'
 import { pathFromKeys, query } from '../lib/jsonpath'
+import { buildSignedCurl } from '../lib/snap'
 import { formatProxyMeta } from '../lib/spec'
 import { promptText, useApp } from '../store'
 import JsonTree, { filterJson } from './JsonTree'
@@ -24,6 +25,8 @@ type Mode = 'pretty' | 'tree' | 'raw' | 'preview'
 
 export default function ResponseViewer() {
   const result = useApp((s) => s.result)
+  const resultSpec = useApp((s) => s.resultSpec)
+  const draftSpec = useApp((s) => s.draft.spec)
   const sending = useApp((s) => s.sending)
   const cancel = useApp((s) => s.cancel)
 
@@ -39,10 +42,10 @@ export default function ResponseViewer() {
     )
   if (!result)
     return <Empty icon={<Radio size={36} />} title="No response yet" hint="Enter a URL and tap Send. The response will show up here." />
-  return <ResultView result={result} />
+  return <ResultView result={result} spec={resultSpec ?? draftSpec} />
 }
 
-export function ResultView({ result }: { result: ExecuteResult }) {
+export function ResultView({ result, spec }: { result: ExecuteResult; spec?: RequestSpec }) {
   const [tab, setTab] = useState<Tab>('body')
   const r = result.response
   useEffect(() => {
@@ -66,7 +69,7 @@ export function ResultView({ result }: { result: ExecuteResult }) {
         </div>
         {result.signature && (
           <div className="border-t border-line">
-            <SignatureView sig={result.signature} embedded />
+            <SignatureView sig={result.signature} spec={spec} resolvedUrl={result.resolvedUrl} embedded />
           </div>
         )}
       </div>
@@ -90,7 +93,9 @@ export function ResultView({ result }: { result: ExecuteResult }) {
         {tab === 'headers' && <HeadersView r={r} />}
         {tab === 'timing' && <TimingView r={r} proxy={result.proxy} />}
         {tab === 'vars' && <VarsView result={result} />}
-        {tab === 'signature' && result.signature && <SignatureView sig={result.signature} />}
+        {tab === 'signature' && result.signature && (
+          <SignatureView sig={result.signature} spec={spec} resolvedUrl={result.resolvedUrl} />
+        )}
       </div>
     </div>
   )
@@ -383,13 +388,34 @@ function VarsView({ result }: { result: ExecuteResult }) {
   )
 }
 
-export function SignatureView({ sig, embedded = false }: { sig: SignatureTrace; embedded?: boolean }) {
+export function SignatureView({
+  sig,
+  spec,
+  resolvedUrl,
+  embedded = false,
+}: {
+  sig: SignatureTrace
+  spec?: RequestSpec
+  resolvedUrl?: string
+  embedded?: boolean
+}) {
   const [curlCopied, setCurlCopied] = useState(false)
   const warnings = sig.warnings ?? []
+  const targetUrl = resolvedUrl || spec?.url || ''
+  const signedCurl = useMemo(() => {
+    if (!targetUrl) return ''
+    return buildSignedCurl({
+      method: spec?.method || 'GET',
+      url: targetUrl,
+      headers: spec?.headers ?? [],
+      body: spec?.body,
+      signature: sig,
+    })
+  }, [sig, spec, targetUrl])
 
   const copyCurl = async () => {
-    if (!sig.signedCurl) return
-    if (await copyText(sig.signedCurl)) {
+    if (!signedCurl) return
+    if (await copyText(signedCurl)) {
       setCurlCopied(true)
       setTimeout(() => setCurlCopied(false), 1200)
     }
@@ -402,7 +428,7 @@ export function SignatureView({ sig, embedded = false }: { sig: SignatureTrace; 
           <span className="mono rounded-full border border-line bg-panel-2 px-2.5 py-0.5 text-xs font-medium">{sig.mode}</span>
           <span className="mono text-xs break-all text-muted">{sig.timestamp}</span>
         </div>
-        {sig.signedCurl && (
+        {signedCurl && (
           <button type="button" className="btn-outline text-xs" onClick={copyCurl}>
             {curlCopied ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
             <span>{curlCopied ? 'Copied cURL' : 'Copy as signed cURL'}</span>

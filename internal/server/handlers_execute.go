@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/matrachma/reqbox/internal/executor"
-	"github.com/matrachma/reqbox/internal/exporters"
 	"github.com/matrachma/reqbox/internal/extract"
 	"github.com/matrachma/reqbox/internal/interpolate"
 	"github.com/matrachma/reqbox/internal/model"
@@ -76,8 +75,7 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	execNow := s.clock()()
-	resolver := interpolate.NewWithClock(env.VarMap(), func() time.Time { return execNow })
+	resolver, execNow := s.resolverFor(env)
 	resolved := resolver.Spec(in.Request)
 
 	out := executeOutput{
@@ -99,7 +97,7 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 			if signErr != nil {
 				out.Error = signErr.Error()
 			} else {
-				trace.SignedCurl = buildSignedCurl(signedSpec, u)
+				appendUnresolvedSNAPAuthWarnings(trace, in.Request.Auth, resolver)
 				resolved = signedSpec
 				out.Signature = trace
 			}
@@ -285,14 +283,32 @@ func historySnapshot(resp *executor.Response) *executor.Response {
 	return &snap
 }
 
-// buildSignedCurl renders a standalone cURL command matching the signed request
-// actually sent on the wire, without proxy flags or signing secrets.
-func buildSignedCurl(signedSpec model.RequestSpec, builtURL *url.URL) string {
-	curlSpec := signedSpec
-	curlSpec.URL = builtURL.String()
-	curlSpec.Auth = model.Auth{Type: model.AuthNone}
-	if curlSpec.Method == http.MethodHead {
-		curlSpec.Body = model.Body{Mode: model.BodyNone}
+func appendUnresolvedSNAPAuthWarnings(trace *model.SignatureTrace, rawAuth model.Auth, resolver *interpolate.Resolver) {
+	if trace == nil {
+		return
 	}
-	return exporters.Curl(curlSpec)
+	type fieldCheck struct {
+		path string
+		raw  string
+	}
+	var checks []fieldCheck
+	switch trace.Mode {
+	case model.SNAPModeSymmetric:
+		checks = []fieldCheck{
+			{path: "auth.accessToken", raw: rawAuth.AccessToken},
+			{path: "auth.clientSecret", raw: rawAuth.ClientSecret},
+		}
+	case model.SNAPModeAsymmetric:
+		checks = []fieldCheck{
+			{path: "auth.clientId", raw: rawAuth.ClientID},
+		}
+	}
+	for _, fc := range checks {
+		for _, name := range resolver.Unresolved(fc.raw) {
+			trace.Warnings = append(trace.Warnings, model.SignatureWarning{
+				Path:    fc.path,
+				Message: fmt.Sprintf("unresolved variable {{%s}} was signed literally", name),
+			})
+		}
+	}
 }

@@ -80,6 +80,13 @@ func exportURL(spec model.RequestSpec) string {
 
 const snapExportComment = "SNAP headers are computed by ReqBox SNAP auth and expire after about 120 s."
 
+func snapCommentLine(spec model.RequestSpec, prefix string) string {
+	if spec.Auth.Type == model.AuthSNAP && len(snap.PlaceholderHeaders(spec.Auth)) > 0 {
+		return prefix + snapExportComment + "\n"
+	}
+	return ""
+}
+
 type header struct{ key, value string }
 
 // exportHeaders returns enabled headers plus auth (except basic, which each
@@ -245,10 +252,7 @@ func CurlWithProxy(spec model.RequestSpec, proxy *Proxy) string {
 		}
 	}
 	cmd := strings.Join(parts, " \\\n  ")
-	if spec.Auth.Type == model.AuthSNAP {
-		return "# " + snapExportComment + "\n" + cmd
-	}
-	return cmd
+	return snapCommentLine(spec, "# ") + cmd
 }
 
 // --- JetBrains .http ---
@@ -269,9 +273,7 @@ func HTTPFile(name string, spec model.RequestSpec) string {
 	if spec.Options.TimeoutMs > 0 && spec.Options.TimeoutMs != 30000 {
 		fmt.Fprintf(&b, "# @timeout %d\n", (spec.Options.TimeoutMs+999)/1000)
 	}
-	if spec.Auth.Type == model.AuthSNAP {
-		b.WriteString("# " + snapExportComment + "\n")
-	}
+	b.WriteString(snapCommentLine(spec, "# "))
 	b.WriteString(spec.Method + " " + exportURL(spec) + "\n")
 	for _, h := range exportHeaders(spec, true) {
 		b.WriteString(h.key + ": " + h.value + "\n")
@@ -322,9 +324,7 @@ func Python(spec model.RequestSpec) string {
 	args := []string{quote(spec.Method), "url"}
 	if len(hs) > 0 {
 		b.WriteString("\n")
-		if spec.Auth.Type == model.AuthSNAP {
-			b.WriteString("# " + snapExportComment + "\n")
-		}
+		b.WriteString(snapCommentLine(spec, "# "))
 		b.WriteString("headers = {\n")
 		for _, h := range hs {
 			b.WriteString("    " + quote(h.key) + ": " + quote(h.value) + ",\n")
@@ -404,8 +404,8 @@ func Python(spec model.RequestSpec) string {
 func Fetch(spec model.RequestSpec) string {
 	var b strings.Builder
 	var pre []string
-	if spec.Auth.Type == model.AuthSNAP {
-		pre = append(pre, "// "+snapExportComment)
+	if line := strings.TrimSuffix(snapCommentLine(spec, "// "), "\n"); line != "" {
+		pre = append(pre, line)
 	}
 	var opts []string
 	opts = append(opts, "method: "+quote(spec.Method))

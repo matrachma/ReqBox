@@ -1,10 +1,13 @@
+import { createServer } from 'node:http'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { compile, pathFromKeys, query } from './jsonpath'
 import { parseQuery, setQuery } from './url'
 import { describeRequestProxy, formatProxyMeta, inheritProxyLabel, normalizeSnapAuth, normalizeSpec, syncParamsFromUrl } from './spec'
 import { bodyKind, prettyMarkup } from './format'
 import { applyTheme, parseTheme, resolveTheme, THEME_COLORS } from './theme'
-import { appendSnapTemplateHeaders, isOverriddenBySnap, snapOverriddenHeaders } from './snap'
+import { appendSnapTemplateHeaders, buildSignedCurl, isOverriddenBySnap, snapOverriddenHeaders } from './snap'
 
 const doc = {
   access_token: 'abc',
@@ -42,6 +45,7 @@ describe('jsonpath', () => {
   })
   it('builds paths from keys', () => {
     expect(pathFromKeys(['data', 0, 'weird key', "it's"])).toBe("$.data[0]['weird key']['it\\'s']")
+    expect(pathFromKeys(['a\\b', "line\nbreak\tcol\r"])).toBe("$['a\\\\b']['line\\nbreak\\tcol\\r']")
     const p = pathFromKeys(['store', 'weird key', 'x-y'])
     expect(query(doc, p)).toEqual([true])
   })
@@ -301,7 +305,7 @@ describe('snap headers', () => {
     expect(second).not.toBe(first)
   })
 
-  it('returns overridden header sets per SNAP mode and empty set for non-SNAP auth', () => {
+  it('returns overridden header sets per SNAP mode and empty set for unknown or non-SNAP auth', () => {
     expect(snapOverriddenHeaders({ type: 'snap', mode: 'symmetric' })).toEqual(
       new Set(['x-timestamp', 'authorization', 'x-signature']),
     )
@@ -314,11 +318,28 @@ describe('snap headers', () => {
     expect(snapOverriddenHeaders({ type: 'snap', mode: 'asymmetric' })).toEqual(
       new Set(['x-timestamp', 'x-client-key', 'x-signature']),
     )
+    expect(snapOverriddenHeaders({ type: 'snap', mode: '  Asymmetric ' as never })).toEqual(
+      new Set(['x-timestamp', 'x-client-key', 'x-signature']),
+    )
+    expect(snapOverriddenHeaders({ type: 'snap', mode: 'bogus' as never })).toEqual(new Set())
 
     expect(snapOverriddenHeaders({ type: 'none' })).toEqual(new Set())
     expect(snapOverriddenHeaders({ type: 'bearer', token: 't', mode: 'symmetric' })).toEqual(new Set())
     expect(snapOverriddenHeaders({ type: 'basic', username: 'u', password: 'p', mode: 'asymmetric' })).toEqual(new Set())
     expect(snapOverriddenHeaders({ type: 'apikey', key: 'X-API-Key', value: 'v', in: 'header' })).toEqual(new Set())
+  })
+
+  it('normalizes mixed-case SNAP auth mode and timestampOffset via normalizeSnapAuth', () => {
+    expect(normalizeSnapAuth({ mode: '  Asymmetric ' as never, timestampOffset: '  -05:00 ' })).toMatchObject({
+      type: 'snap',
+      mode: 'asymmetric',
+      timestampOffset: '-05:00',
+    })
+    expect(normalizeSnapAuth({ mode: ' {{snapMode}} ' as never })).toMatchObject({
+      type: 'snap',
+      mode: '{{snapMode}}',
+      timestampOffset: '+07:00',
+    })
   })
 
   it('checks whether a header key is overridden by SNAP case-insensitively and trimmed', () => {
@@ -340,5 +361,166 @@ describe('snap headers', () => {
 
     expect(isOverriddenBySnap('X-TIMESTAMP', { type: 'none' })).toBe(false)
     expect(isOverriddenBySnap('Authorization', { type: 'bearer', token: 't', mode: 'symmetric' })).toBe(false)
+  })
+})
+
+describe('buildSignedCurl', () => {
+  it('renders symmetric POST with minifiedBody, generated header overrides, and single-quote escaping', () => {
+    const cmd = buildSignedCurl({
+      method: 'POST',
+      url: 'https://bank.test/v1.0/transfer?q=1',
+      headers: [
+        { key: 'X-PARTNER-ID', value: 'PARTNER-01', enabled: true },
+        { key: 'X-Disabled', value: 'skip', enabled: false },
+        { key: 'x-timestamp', value: 'stale-ts', enabled: true },
+        { key: 'authorization', value: 'Bearer stale', enabled: true },
+        { key: 'X-SIGNATURE', value: 'stale-sig', enabled: true },
+      ],
+      body: { mode: 'json', raw: '{\n  "note": "it\'s ok"\n}' },
+      signature: {
+        mode: 'symmetric',
+        timestamp: '2026-09-10T11:05:06+07:00',
+        stringToSign: 'POST:/v1.0/transfer:tok:hash:2026-09-10T11:05:06+07:00',
+        bodyHash: 'hash',
+        minifiedBody: '{"note":"it\'s ok"}',
+        generatedHeaders: [
+          { name: 'X-TIMESTAMP', value: '2026-09-10T11:05:06+07:00' },
+          { name: 'Authorization', value: 'Bearer tok' },
+          { name: 'X-SIGNATURE', value: 'sig-hex' },
+        ],
+      },
+    })
+
+    expect(cmd).toContain("curl 'https://bank.test/v1.0/transfer?q=1'")
+    expect(cmd).toContain("-H 'X-PARTNER-ID: PARTNER-01'")
+    expect(cmd).toContain("-H 'X-TIMESTAMP: 2026-09-10T11:05:06+07:00'")
+    expect(cmd).toContain("-H 'Authorization: Bearer tok'")
+    expect(cmd).toContain("-H 'X-SIGNATURE: sig-hex'")
+    expect(cmd).toContain("-H 'Content-Type: application/json'")
+    expect(cmd).toContain(`--data-raw '{"note":"it'\\''s ok"}'`)
+    expect(cmd).not.toContain('stale-ts')
+    expect(cmd).not.toContain('Bearer stale')
+    expect(cmd).not.toContain('X-Disabled')
+  })
+
+  it('handles symmetric empty body, HEAD requests, and asymmetric JSON body', () => {
+    const emptyPut = buildSignedCurl({
+      method: 'PUT',
+      url: 'https://bank.test/v1/status',
+      headers: [],
+      body: { mode: 'none' },
+      signature: {
+        mode: 'symmetric',
+        timestamp: '2026-09-10T11:05:06+07:00',
+        stringToSign: 'sts',
+        bodyHash: 'e3b0c4',
+        minifiedBody: '',
+        generatedHeaders: [{ name: 'X-SIGNATURE', value: 'sig' }],
+      },
+    })
+    expect(emptyPut).toContain("curl -X PUT 'https://bank.test/v1/status'")
+    expect(emptyPut).not.toContain('--data-raw')
+    expect(emptyPut).not.toContain('Content-Type')
+
+    const headReq = buildSignedCurl({
+      method: 'HEAD',
+      url: 'https://bank.test/v1/ping',
+      headers: [],
+      body: { mode: 'json', raw: '{"ignored":true}' },
+      signature: {
+        mode: 'symmetric',
+        timestamp: '2026-09-10T11:05:06+07:00',
+        stringToSign: 'sts',
+        bodyHash: 'e3b0c4',
+        minifiedBody: '',
+        generatedHeaders: [{ name: 'X-SIGNATURE', value: 'sig' }],
+      },
+    })
+    expect(headReq).toContain("curl -I 'https://bank.test/v1/ping'")
+    expect(headReq).not.toContain('--data-raw')
+
+    const asym = buildSignedCurl({
+      method: 'POST',
+      url: 'https://bank.test/v1.0/access-token/b2b',
+      headers: [{ key: 'X-CLIENT-KEY', value: 'stale-key', enabled: true }],
+      body: { mode: 'json', raw: '{"grantType":"client_credentials"}' },
+      signature: {
+        mode: 'asymmetric',
+        timestamp: '2026-09-10T11:05:06+07:00',
+        stringToSign: 'cid|2026-09-10T11:05:06+07:00',
+        generatedHeaders: [
+          { name: 'X-TIMESTAMP', value: '2026-09-10T11:05:06+07:00' },
+          { name: 'X-CLIENT-KEY', value: 'cid' },
+          { name: 'X-SIGNATURE', value: 'rsa-sig' },
+        ],
+      },
+    })
+    expect(asym).toContain("-H 'X-CLIENT-KEY: cid'")
+    expect(asym).toContain(`--data-raw '{"grantType":"client_credentials"}'`)
+    expect(asym).not.toContain('stale-key')
+  })
+
+  it('replays generated signed cURL against an HTTP server with matching method, headers, and minified body', async () => {
+    let received: { method?: string; url?: string; headers: Record<string, string | string[] | undefined>; body: string } | null = null
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        received = {
+          method: req.method,
+          url: req.url,
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('{"ok":true}')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      const cmd = buildSignedCurl({
+        method: 'POST',
+        url: `http://127.0.0.1:${port}/v1.0/debit/transfer?foo=bar`,
+        headers: [
+          { key: 'Content-Type', value: 'application/json', enabled: true },
+          { key: 'X-PARTNER-ID', value: 'PARTNER-01', enabled: true },
+          { key: 'X-TIMESTAMP', value: 'stale', enabled: true },
+        ],
+        body: { mode: 'json', raw: "{\n  \"note\": \"it's ok\",\n  \"amount\": 100\n}" },
+        signature: {
+          mode: 'symmetric',
+          timestamp: '2026-09-10T11:05:06+07:00',
+          stringToSign: 'POST:/v1.0/debit/transfer:tok:hash:2026-09-10T11:05:06+07:00',
+          bodyHash: 'hash',
+          minifiedBody: '{"note":"it\'s ok","amount":100}',
+          generatedHeaders: [
+            { name: 'X-TIMESTAMP', value: '2026-09-10T11:05:06+07:00' },
+            { name: 'Authorization', value: 'Bearer tok' },
+            { name: 'X-SIGNATURE', value: 'sig-hex' },
+          ],
+        },
+      })
+      const execFileAsync = promisify(execFile)
+      const { stdout } = await execFileAsync('sh', ['-c', cmd], {
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH },
+        timeout: 5000,
+      })
+      expect(stdout).toBe('{"ok":true}')
+      expect(received).toMatchObject({
+        method: 'POST',
+        url: '/v1.0/debit/transfer?foo=bar',
+        body: '{"note":"it\'s ok","amount":100}',
+      })
+      expect(received!.headers['x-partner-id']).toBe('PARTNER-01')
+      expect(received!.headers['x-timestamp']).toBe('2026-09-10T11:05:06+07:00')
+      expect(received!.headers['authorization']).toBe('Bearer tok')
+      expect(received!.headers['x-signature']).toBe('sig-hex')
+      expect(received!.headers['content-type']).toBe('application/json')
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

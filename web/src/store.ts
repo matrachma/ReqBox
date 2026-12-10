@@ -51,6 +51,7 @@ interface AppState {
   // editor
   draft: Draft
   result: ExecuteResult | null
+  resultSpec: RequestSpec | null
   sending: boolean
   abort: AbortController | null
   // ui
@@ -112,6 +113,7 @@ export const useApp = create<AppState>()(
       history: [],
       draft: emptyDraft(),
       result: null,
+      resultSpec: null,
       sending: false,
       abort: null,
       view: 'request',
@@ -206,7 +208,7 @@ export const useApp = create<AppState>()(
           d.spec = normalizeSpec(spec)
           d.saved = '' // imported but unsaved => dirty
         }
-        set({ draft: d, result: null, view: 'request', mobilePane: 'request' })
+        set({ draft: d, result: null, resultSpec: null, view: 'request', mobilePane: 'request' })
       },
       openRequest: async (id) => {
         try {
@@ -215,6 +217,7 @@ export const useApp = create<AppState>()(
           set({
             draft: { id: r.id, name: r.name, collectionId: r.collectionId, folderId: r.folderId, spec, saved: snapshot(r.name, spec) },
             result: null,
+            resultSpec: null,
             view: 'request',
             mobilePane: 'request',
           })
@@ -243,6 +246,7 @@ export const useApp = create<AppState>()(
               historyId: h.id,
               signature: h.signature,
             },
+            resultSpec: spec,
             view: 'request',
             mobilePane: response || h.error || h.signature ? 'response' : 'request',
           })
@@ -258,10 +262,11 @@ export const useApp = create<AppState>()(
           return
         }
         const abort = new AbortController()
+        const sentSpec = cloneSpec(draft.spec)
         set({ sending: true, abort, mobilePane: 'response' })
         try {
-          const result = await api.execute({ request: draft.spec, requestId: draft.id }, abort.signal)
-          set({ result })
+          const result = await api.execute({ request: sentSpec, requestId: draft.id }, abort.signal)
+          set({ result, resultSpec: sentSpec })
           if (result.extracted.length) {
             const ok = result.extracted.filter((x) => x.ok)
             if (result.extractError) get().toast(result.extractError, 'error')
@@ -271,9 +276,15 @@ export const useApp = create<AppState>()(
           void get().refreshHistory()
         } catch (e) {
           if ((e as Error).name === 'AbortError') {
-            set({ result: { response: null, error: 'Request cancelled', resolvedUrl: draft.spec.url, unresolved: [], extracted: [] } })
+            set({
+              result: { response: null, error: 'Request cancelled', resolvedUrl: sentSpec.url, unresolved: [], extracted: [] },
+              resultSpec: sentSpec,
+            })
           } else {
-            set({ result: { response: null, error: errMsg(e), resolvedUrl: draft.spec.url, unresolved: [], extracted: [] } })
+            set({
+              result: { response: null, error: errMsg(e), resolvedUrl: sentSpec.url, unresolved: [], extracted: [] },
+              resultSpec: sentSpec,
+            })
           }
         } finally {
           set({ sending: false, abort: null })

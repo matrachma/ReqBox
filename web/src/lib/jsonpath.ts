@@ -380,13 +380,17 @@ export function query(doc: Json, expr: string): Json[] {
 
 const IDENT = /^[A-Za-z_$][\w$-]*$/
 
-/** Build a JSONPath expression from a key/index chain. */
+/** Build a JSONPath expression from a key/index chain. Keep in step with FormatMember in internal/jsonpath/jsonpath.go. */
 export function pathFromKeys(keys: (string | number)[]): string {
   return (
     '$' +
     keys
       .map((k) =>
-        typeof k === 'number' ? `[${k}]` : IDENT.test(k) ? `.${k}` : `['${k.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}']`,
+        typeof k === 'number'
+          ? `[${k}]`
+          : IDENT.test(k)
+            ? `.${k}`
+            : `['${k.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}']`,
       )
       .join('')
   )

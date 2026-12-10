@@ -75,9 +75,6 @@ func (r *Resolver) lookup(name string) (string, bool) {
 		}
 	}
 	if ok {
-		if r.memo == nil {
-			r.memo = map[string]string{}
-		}
 		r.memo[name] = val
 	}
 	return val, ok
@@ -205,8 +202,7 @@ func randomDigits(n int) string {
 	for i := range out {
 		d, err := rand.Int(rand.Reader, ten)
 		if err != nil {
-			out[i] = '0'
-			continue
+			panic("interpolate: crypto/rand failed: " + err.Error())
 		}
 		out[i] = '0' + byte(d.Int64())
 	}

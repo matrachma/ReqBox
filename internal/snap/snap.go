@@ -22,6 +22,28 @@ import (
 
 var offsetRe = regexp.MustCompile(`^([+-])(\d{2}):(\d{2})$`)
 
+// SNAP-owned HTTP header names.
+const (
+	HeaderTimestamp     = "X-TIMESTAMP"
+	HeaderClientKey     = "X-CLIENT-KEY"
+	HeaderAuthorization = "Authorization"
+	HeaderSignature     = "X-SIGNATURE"
+)
+
+var ownedHeadersByMode = map[string][]string{
+	model.SNAPModeSymmetric:  {HeaderTimestamp, HeaderAuthorization, HeaderSignature},
+	model.SNAPModeAsymmetric: {HeaderTimestamp, HeaderClientKey, HeaderSignature},
+}
+
+func buildHeaders(mode string, values map[string]string) []model.SignatureHeader {
+	names := ownedHeadersByMode[mode]
+	out := make([]model.SignatureHeader, 0, len(names))
+	for _, name := range names {
+		out = append(out, model.SignatureHeader{Name: name, Value: values[name]})
+	}
+	return out
+}
+
 // Sign produces a signed copy of spec (with SNAP headers applied and, in
 // symmetric mode, the JSON body compacted) along with its signature trace.
 func Sign(spec model.RequestSpec, now time.Time, urlPath string) (model.RequestSpec, *model.SignatureTrace, error) {
@@ -31,34 +53,21 @@ func Sign(spec model.RequestSpec, now time.Time, urlPath string) (model.RequestS
 	if urlPath == "" {
 		urlPath = "/"
 	}
+	spec.Auth.Normalize()
 
 	ts, err := formatTimestamp(now, spec.Auth.TimestampOffset)
 	if err != nil {
 		return spec, nil, err
 	}
 
-	mode := strings.TrimSpace(spec.Auth.Mode)
-	if mode == "" {
-		mode = model.SNAPModeSymmetric
-	}
-
-	switch mode {
+	switch spec.Auth.Mode {
 	case model.SNAPModeSymmetric:
 		return signSymmetric(spec, ts, urlPath)
 	case model.SNAPModeAsymmetric:
 		return signAsymmetric(spec, ts)
 	default:
-		return spec, nil, fmt.Errorf("unsupported SNAP mode %q", mode)
+		return spec, nil, fmt.Errorf("unsupported SNAP mode %q", spec.Auth.Mode)
 	}
-}
-
-// NormalizeMode returns model.SNAPModeAsymmetric when mode matches
-// "asymmetric" (case-insensitive, trimmed), and model.SNAPModeSymmetric otherwise.
-func NormalizeMode(mode string) string {
-	if strings.EqualFold(strings.TrimSpace(mode), model.SNAPModeAsymmetric) {
-		return model.SNAPModeAsymmetric
-	}
-	return model.SNAPModeSymmetric
 }
 
 // ValidateOffset trims offset, defaults empty values to
@@ -94,25 +103,23 @@ func parseOffset(offset string) (string, int, int, int, error) {
 
 // PlaceholderHeaders returns the SNAP-owned headers with placeholder values for
 // code export, using ValidateOffset and falling back to
-// model.DefaultSNAPTimestampOffset when templated or invalid.
+// model.DefaultSNAPTimestampOffset when templated or invalid. Returns nil for
+// unknown modes.
 func PlaceholderHeaders(auth model.Auth) []model.SignatureHeader {
+	auth.Normalize()
+	if len(ownedHeadersByMode[auth.Mode]) == 0 {
+		return nil
+	}
 	offset, err := ValidateOffset(auth.TimestampOffset)
 	if err != nil {
 		offset = model.DefaultSNAPTimestampOffset
 	}
-	tsPlaceholder := "<YYYY-MM-DDTHH:mm:ss" + offset + ">"
-	if NormalizeMode(auth.Mode) == model.SNAPModeAsymmetric {
-		return []model.SignatureHeader{
-			{Name: "X-TIMESTAMP", Value: tsPlaceholder},
-			{Name: "X-CLIENT-KEY", Value: "<client-id>"},
-			{Name: "X-SIGNATURE", Value: "<snap-signature>"},
-		}
-	}
-	return []model.SignatureHeader{
-		{Name: "X-TIMESTAMP", Value: tsPlaceholder},
-		{Name: "Authorization", Value: "Bearer <access-token>"},
-		{Name: "X-SIGNATURE", Value: "<snap-signature>"},
-	}
+	return buildHeaders(auth.Mode, map[string]string{
+		HeaderTimestamp:     "<YYYY-MM-DDTHH:mm:ss" + offset + ">",
+		HeaderClientKey:     "<client-id>",
+		HeaderAuthorization: "Bearer <access-token>",
+		HeaderSignature:     "<snap-signature>",
+	})
 }
 
 func formatTimestamp(now time.Time, offset string) (string, error) {
@@ -145,11 +152,11 @@ func signSymmetric(spec model.RequestSpec, ts, urlPath string) (model.RequestSpe
 	mac.Write([]byte(stringToSign))
 	sig := hex.EncodeToString(mac.Sum(nil))
 
-	genHeaders := []model.SignatureHeader{
-		{Name: "X-TIMESTAMP", Value: ts},
-		{Name: "Authorization", Value: "Bearer " + signed.Auth.AccessToken},
-		{Name: "X-SIGNATURE", Value: sig},
-	}
+	genHeaders := buildHeaders(model.SNAPModeSymmetric, map[string]string{
+		HeaderTimestamp:     ts,
+		HeaderAuthorization: "Bearer " + signed.Auth.AccessToken,
+		HeaderSignature:     sig,
+	})
 	signed.Headers = replaceHeaders(signed.Headers, genHeaders)
 
 	minifiedCopy := minified

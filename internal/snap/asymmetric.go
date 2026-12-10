@@ -39,11 +39,11 @@ func signAsymmetric(spec model.RequestSpec, ts string) (model.RequestSpec, *mode
 	}
 	sig := hex.EncodeToString(sigBytes)
 
-	genHeaders := []model.SignatureHeader{
-		{Name: "X-TIMESTAMP", Value: ts},
-		{Name: "X-CLIENT-KEY", Value: signed.Auth.ClientID},
-		{Name: "X-SIGNATURE", Value: sig},
-	}
+	genHeaders := buildHeaders(model.SNAPModeAsymmetric, map[string]string{
+		HeaderTimestamp: ts,
+		HeaderClientKey: signed.Auth.ClientID,
+		HeaderSignature: sig,
+	})
 	signed.Headers = replaceHeaders(signed.Headers, genHeaders)
 
 	trace := &model.SignatureTrace{

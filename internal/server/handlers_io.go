@@ -12,7 +12,6 @@ import (
 
 	"github.com/matrachma/reqbox/internal/exporters"
 	"github.com/matrachma/reqbox/internal/importers"
-	"github.com/matrachma/reqbox/internal/interpolate"
 	"github.com/matrachma/reqbox/internal/model"
 	"github.com/matrachma/reqbox/internal/store"
 )
@@ -201,8 +200,8 @@ func (s *Server) handleExportCode(w http.ResponseWriter, r *http.Request) {
 			writeStoreError(w, err)
 			return
 		}
-		execNow := s.clock()()
-		spec = interpolate.NewWithClock(env.VarMap(), func() time.Time { return execNow }).Spec(spec)
+		resolver, _ := s.resolverFor(env)
+		spec = resolver.Spec(spec)
 	}
 	var opts exporters.ExportOptions
 	if strings.EqualFold(in.Format, "curl") {

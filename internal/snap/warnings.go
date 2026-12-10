@@ -3,14 +3,12 @@ package snap
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/matrachma/reqbox/internal/jsonpath"
 	"github.com/matrachma/reqbox/internal/model"
 )
-
-var jsonPathIdentRe = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$-]*$`)
 
 // detectForbiddenWarnings walks a valid JSON payload in source key order and
 // emits warnings for any object member whose value is null, "", {}, or [].
@@ -47,7 +45,7 @@ func walkValueWarnings(dec *json.Decoder, path string, isObjMember bool, warning
 				if !ok {
 					return fmt.Errorf("expected object key string, got %T", keyTok)
 				}
-				if err := walkValueWarnings(dec, formatJSONPathMember(path, key), true, warnings); err != nil {
+				if err := walkValueWarnings(dec, jsonpath.FormatMember(path, key), true, warnings); err != nil {
 					return err
 				}
 				count++
@@ -95,32 +93,4 @@ func walkValueWarnings(dec *json.Decoder, path string, isObjMember bool, warning
 		}
 	}
 	return nil
-}
-
-func formatJSONPathMember(parent, key string) string {
-	if jsonPathIdentRe.MatchString(key) {
-		return parent + "." + key
-	}
-	return parent + "['" + escapeJSONPathKey(key) + "']"
-}
-
-func escapeJSONPathKey(key string) string {
-	var b strings.Builder
-	for i := 0; i < len(key); i++ {
-		switch key[i] {
-		case '\\':
-			b.WriteString(`\\`)
-		case '\'':
-			b.WriteString(`\'`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			b.WriteByte(key[i])
-		}
-	}
-	return b.String()
 }

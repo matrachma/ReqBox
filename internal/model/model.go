@@ -77,10 +77,15 @@ func (a *Auth) Normalize() {
 		a.Type = AuthNone
 	}
 	if a.Type == AuthSNAP {
-		if strings.TrimSpace(a.Mode) == "" {
+		a.Mode = strings.TrimSpace(a.Mode)
+		if !strings.Contains(a.Mode, "{{") {
+			a.Mode = strings.ToLower(a.Mode)
+		}
+		if a.Mode == "" {
 			a.Mode = SNAPModeSymmetric
 		}
-		if strings.TrimSpace(a.TimestampOffset) == "" {
+		a.TimestampOffset = strings.TrimSpace(a.TimestampOffset)
+		if a.TimestampOffset == "" {
 			a.TimestampOffset = DefaultSNAPTimestampOffset
 		}
 	}
@@ -248,7 +253,6 @@ type SignatureTrace struct {
 	MinifiedBody     *string            `json:"minifiedBody,omitempty"`
 	GeneratedHeaders []SignatureHeader  `json:"generatedHeaders"`
 	Warnings         []SignatureWarning `json:"warnings,omitempty"`
-	SignedCurl       string             `json:"signedCurl,omitempty"`
 }
 
 // HeaderValue returns the first enabled header value matching name

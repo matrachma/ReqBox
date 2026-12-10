@@ -11,6 +11,7 @@ import (
 
 	"github.com/matrachma/reqbox/internal/config"
 	"github.com/matrachma/reqbox/internal/executor"
+	"github.com/matrachma/reqbox/internal/interpolate"
 	"github.com/matrachma/reqbox/internal/store"
 )
 
@@ -39,11 +40,9 @@ func WithClock(fn func() time.Time) Option {
 	}
 }
 
-func (s *Server) clock() func() time.Time {
-	if s.now != nil {
-		return s.now
-	}
-	return time.Now
+func (s *Server) resolverFor(env *store.Environment) (*interpolate.Resolver, time.Time) {
+	now := s.now()
+	return interpolate.NewWithClock(env.VarMap(), func() time.Time { return now }), now
 }
 
 // New builds the HTTP handler.

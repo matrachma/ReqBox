@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { api } from '../api'
 import { useApp } from '../store'
-import type { ExecuteResult, HistoryEntry, SignatureTrace } from '../types'
+import type { ExecuteResult, HistoryEntry, RequestSpec, SignatureTrace } from '../types'
 import { ResultView, SignatureView } from './ResponseViewer'
 
 const sampleTrace: SignatureTrace = {
@@ -17,7 +17,17 @@ const sampleTrace: SignatureTrace = {
     { name: 'X-SIGNATURE', value: 'deadbeef' },
   ],
   warnings: [{ path: '$.note', message: 'SNAP forbids empty string "" values (sent unchanged)' }],
-  signedCurl: "curl 'https://bank.test/v1/pay' -H 'X-SIGNATURE: deadbeef'",
+}
+
+const sampleSpec: RequestSpec = {
+  method: 'POST',
+  url: 'https://bank.test/v1/pay',
+  params: [],
+  headers: [{ key: 'X-PARTNER-ID', value: 'p1', enabled: true }],
+  auth: { type: 'snap', mode: 'symmetric', timestampOffset: '+07:00' },
+  body: { mode: 'json', raw: '{\n  "note": ""\n}' },
+  options: { timeoutMs: 30000, followRedirects: true, verifySSL: true, proxy: '' },
+  extractions: [],
 }
 
 const okResponse = {
@@ -49,14 +59,14 @@ describe('ResponseViewer SNAP signature trace', () => {
       unresolved: [],
       extracted: [],
     }
-    const plainHtml = renderToStaticMarkup(<ResultView result={plainResult} />)
+    const plainHtml = renderToStaticMarkup(<ResultView result={plainResult} spec={sampleSpec} />)
     expect(plainHtml).not.toContain('>Signature<')
 
     const snapResult: ExecuteResult = {
       ...plainResult,
       signature: sampleTrace,
     }
-    const snapHtml = renderToStaticMarkup(<ResultView result={snapResult} />)
+    const snapHtml = renderToStaticMarkup(<ResultView result={snapResult} spec={sampleSpec} />)
     expect(snapHtml).toContain('Signature')
     expect(snapHtml).toContain('>1<')
   })
@@ -70,7 +80,7 @@ describe('ResponseViewer SNAP signature trace', () => {
       extracted: [],
       signature: sampleTrace,
     }
-    const html = renderToStaticMarkup(<ResultView result={errWithSig} />)
+    const html = renderToStaticMarkup(<ResultView result={errWithSig} spec={sampleSpec} />)
     expect(html).toContain('Request failed')
     expect(html).toContain('connection failed')
     expect(html).toContain(sampleTrace.stringToSign)
@@ -83,12 +93,12 @@ describe('ResponseViewer SNAP signature trace', () => {
       unresolved: [],
       extracted: [],
     }
-    const plainErrHtml = renderToStaticMarkup(<ResultView result={errNoSig} />)
+    const plainErrHtml = renderToStaticMarkup(<ResultView result={errNoSig} spec={sampleSpec} />)
     expect(plainErrHtml).not.toContain('Copy as signed cURL')
   })
 
   it('renders all SignatureView fields including empty minifiedBody and omits symmetric-only fields in asymmetric mode', () => {
-    const html = renderToStaticMarkup(<SignatureView sig={sampleTrace} />)
+    const html = renderToStaticMarkup(<SignatureView sig={sampleTrace} spec={sampleSpec} resolvedUrl="https://bank.test/v1/pay" />)
     expect(html).toContain('symmetric')
     expect(html).toContain(sampleTrace.timestamp)
     expect(html).toContain('$.note')
@@ -106,7 +116,7 @@ describe('ResponseViewer SNAP signature trace', () => {
       minifiedBody: '',
       warnings: undefined,
     }
-    const emptyBodyHtml = renderToStaticMarkup(<SignatureView sig={emptyBodyTrace} />)
+    const emptyBodyHtml = renderToStaticMarkup(<SignatureView sig={emptyBodyTrace} spec={sampleSpec} resolvedUrl="https://bank.test/v1/pay" />)
     expect(emptyBodyHtml).toContain('empty body')
 
     const asymTrace: SignatureTrace = {
@@ -114,15 +124,15 @@ describe('ResponseViewer SNAP signature trace', () => {
       timestamp: '2026-08-01T12:00:00+07:00',
       stringToSign: 'client-1|2026-08-01T12:00:00+07:00',
       generatedHeaders: [{ name: 'X-CLIENT-KEY', value: 'client-1' }],
-      signedCurl: "curl 'https://bank.test/token'",
     }
-    const asymHtml = renderToStaticMarkup(<SignatureView sig={asymTrace} />)
+    const asymHtml = renderToStaticMarkup(<SignatureView sig={asymTrace} spec={sampleSpec} resolvedUrl="https://bank.test/token" />)
     expect(asymHtml).toContain('asymmetric')
     expect(asymHtml).not.toContain('Body hash')
     expect(asymHtml).not.toContain('Minified body')
+    expect(asymHtml).toContain('Copy as signed cURL')
   })
 
-  it('passes signature trace into result when reopening a history entry', async () => {
+  it('passes signature trace and resultSpec into store when reopening a history entry', async () => {
     const storeMap = new Map<string, string>()
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => storeMap.get(k) ?? null,
@@ -156,10 +166,12 @@ describe('ResponseViewer SNAP signature trace', () => {
 
     await useApp.getState().openHistory(42)
     expect(useApp.getState().result?.signature).toEqual(sampleTrace)
+    expect(useApp.getState().resultSpec?.auth.type).toBe('snap')
     expect(useApp.getState().mobilePane).toBe('response')
 
     vi.spyOn(api, 'historyEntry').mockResolvedValueOnce({ ...entry, id: 43, signature: undefined })
     await useApp.getState().openHistory(43)
     expect(useApp.getState().result?.signature).toBeUndefined()
+    expect(useApp.getState().resultSpec?.method).toBe('POST')
   })
 })

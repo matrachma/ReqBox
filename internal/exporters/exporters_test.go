@@ -552,3 +552,44 @@ func TestSNAPExportDefaultsAndOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestSNAPExportModeNormalizationAndUnknown(t *testing.T) {
+	asym := model.NewRequestSpec()
+	asym.Method = "POST"
+	asym.URL = "https://api.example.com/token"
+	asym.Auth = model.Auth{
+		Type: model.AuthSNAP,
+		Mode: "  Asymmetric ",
+	}
+	for _, format := range Formats {
+		out, err := Export(format, "Asym", asym)
+		if err != nil {
+			t.Fatalf("Export(%s, Asymmetric): %v", format, err)
+		}
+		if !strings.Contains(out, "X-CLIENT-KEY") || !strings.Contains(out, "<client-id>") || strings.Contains(out, "Bearer <access-token>") {
+			t.Errorf("Export(%s, mixed-case Asymmetric) wrong headers:\n%s", format, out)
+		}
+		if !strings.Contains(out, "ReqBox SNAP auth") {
+			t.Errorf("Export(%s, mixed-case Asymmetric) missing comment:\n%s", format, out)
+		}
+	}
+
+	bogus := model.NewRequestSpec()
+	bogus.Method = "POST"
+	bogus.URL = "https://api.example.com/pay"
+	bogus.Auth = model.Auth{
+		Type: model.AuthSNAP,
+		Mode: "bogus",
+	}
+	for _, format := range Formats {
+		out, err := Export(format, "Bogus", bogus)
+		if err != nil {
+			t.Fatalf("Export(%s, bogus): %v", format, err)
+		}
+		for _, unwanted := range []string{"X-TIMESTAMP", "X-SIGNATURE", "X-CLIENT-KEY", "<access-token>", "ReqBox SNAP auth"} {
+			if strings.Contains(out, unwanted) {
+				t.Errorf("Export(%s, bogus) unexpectedly emitted %q:\n%s", format, unwanted, out)
+			}
+		}
+	}
+}

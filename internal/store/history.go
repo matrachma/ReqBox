@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/matrachma/reqbox/internal/model"
@@ -135,9 +136,10 @@ func (s *Store) GetHistory(ctx context.Context, id int64) (HistoryEntry, error) 
 	if sigJSON.Valid {
 		if raw := strings.TrimSpace(sigJSON.String); raw != "" && raw != "null" {
 			var sig model.SignatureTrace
-			if err := json.Unmarshal([]byte(raw), &sig); err == nil {
-				h.Signature = &sig
+			if err := json.Unmarshal([]byte(raw), &sig); err != nil {
+				return h, fmt.Errorf("unmarshal history signature: %w", err)
 			}
+			h.Signature = &sig
 		}
 	}
 	return h, nil
