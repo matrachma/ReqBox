@@ -42,9 +42,12 @@ func Detect(content string) string {
 		}
 		return KindUnknownJSON
 	}
-	first := strings.Fields(t)[0]
-	if first == "curl" || strings.HasSuffix(first, "/curl") || first == "curl.exe" {
-		return KindCurl
+	t = strings.TrimSpace(stripLeadingShellComments(t))
+	if t != "" {
+		first := strings.Fields(t)[0]
+		if first == "curl" || strings.HasSuffix(first, "/curl") || first == "curl.exe" {
+			return KindCurl
+		}
 	}
 	return KindHTTPFile
 }

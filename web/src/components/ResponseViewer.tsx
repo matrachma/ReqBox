@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Check, Copy, Download, Loader2, Radio, Search, Variable, X } from 'lucide-react'
-import type { ExecResponse, ExecuteResult } from '../types'
+import type { Body, ExecResponse, ExecuteResult, Header, RequestSpec, SignatureTrace } from '../types'
 import {
   base64ToBytes,
   bodyKind,
@@ -13,17 +13,20 @@ import {
   tryParseJSON,
 } from '../lib/format'
 import { pathFromKeys, query } from '../lib/jsonpath'
+import { buildSignedCurl } from '../lib/snap'
 import { formatProxyMeta } from '../lib/spec'
 import { promptText, useApp } from '../store'
 import JsonTree, { filterJson } from './JsonTree'
 import Code from './LazyCode'
 import { cx, Empty, Tabs } from './ui'
 
-type Tab = 'body' | 'headers' | 'timing' | 'vars'
+type Tab = 'body' | 'headers' | 'timing' | 'vars' | 'signature'
 type Mode = 'pretty' | 'tree' | 'raw' | 'preview'
 
 export default function ResponseViewer() {
   const result = useApp((s) => s.result)
+  const resultSpec = useApp((s) => s.resultSpec)
+  const draftSpec = useApp((s) => s.draft.spec)
   const sending = useApp((s) => s.sending)
   const cancel = useApp((s) => s.cancel)
 
@@ -39,28 +42,43 @@ export default function ResponseViewer() {
     )
   if (!result)
     return <Empty icon={<Radio size={36} />} title="No response yet" hint="Enter a URL and tap Send. The response will show up here." />
-  return <ResultView result={result} />
+  return <ResultView result={result} spec={resultSpec ?? draftSpec} />
 }
 
-function ResultView({ result }: { result: ExecuteResult }) {
+export function ResultView({ result, spec }: { result: ExecuteResult; spec?: RequestSpec }) {
   const [tab, setTab] = useState<Tab>('body')
   const r = result.response
   useEffect(() => {
     if (tab === 'vars' && !result.extracted.length) setTab('body')
+    if (tab === 'signature' && !result.signature) setTab('body')
   }, [result, tab])
 
   if (!r)
     return (
-      <div className="p-4">
-        <div className="rounded-xl border border-err-border bg-err-bg p-4">
-          <div className="mb-1 flex items-center gap-2 font-semibold text-err-title">
-            <AlertTriangle size={18} /> Request failed
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className="p-4">
+          <div className="rounded-xl border border-err-border bg-err-bg p-4">
+            <div className="mb-1 flex items-center gap-2 font-semibold text-err-title">
+              <AlertTriangle size={18} /> Request failed
+            </div>
+            <p className="mono text-sm break-words text-err-fg">{result.error}</p>
+            {result.resolvedUrl && <p className="mono mt-3 text-xs break-all text-muted">{result.resolvedUrl}</p>}
+            {result.proxy && <p className="mono mt-1 text-xs text-muted">Proxy: {formatProxyMeta(result.proxy)}</p>}
           </div>
-          <p className="mono text-sm break-words text-err-fg">{result.error}</p>
-          {result.resolvedUrl && <p className="mono mt-3 text-xs break-all text-muted">{result.resolvedUrl}</p>}
-          {result.proxy && <p className="mono mt-1 text-xs text-muted">Proxy: {formatProxyMeta(result.proxy)}</p>}
+          <Unresolved names={result.unresolved} />
         </div>
-        <Unresolved names={result.unresolved} />
+        {result.signature && (
+          <div className="border-t border-line">
+            <SignatureView
+              sig={result.signature}
+              spec={spec}
+              resolvedUrl={result.resolvedUrl}
+              sentHeaders={result.sentHeaders}
+              sentBody={result.sentBody}
+              embedded
+            />
+          </div>
+        )}
       </div>
     )
 
@@ -70,6 +88,7 @@ function ResultView({ result }: { result: ExecuteResult }) {
     { id: 'timing', label: 'Timing' },
   ]
   if (result.extracted.length) tabs.push({ id: 'vars', label: 'Variables', badge: result.extracted.filter((x) => x.ok).length })
+  if (result.signature) tabs.push({ id: 'signature', label: 'Signature', badge: result.signature.warnings?.length })
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -81,6 +100,15 @@ function ResultView({ result }: { result: ExecuteResult }) {
         {tab === 'headers' && <HeadersView r={r} />}
         {tab === 'timing' && <TimingView r={r} proxy={result.proxy} />}
         {tab === 'vars' && <VarsView result={result} />}
+        {tab === 'signature' && result.signature && (
+          <SignatureView
+            sig={result.signature}
+            spec={spec}
+            resolvedUrl={result.resolvedUrl}
+            sentHeaders={result.sentHeaders}
+            sentBody={result.sentBody}
+          />
+        )}
       </div>
     </div>
   )
@@ -369,6 +397,144 @@ function VarsView({ result }: { result: ExecuteResult }) {
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+export function SignatureView({
+  sig,
+  spec,
+  resolvedUrl,
+  sentHeaders,
+  sentBody,
+  embedded = false,
+}: {
+  sig: SignatureTrace
+  spec?: RequestSpec
+  resolvedUrl?: string
+  sentHeaders?: Header[]
+  sentBody?: Body
+  embedded?: boolean
+}) {
+  const [curlCopied, setCurlCopied] = useState(false)
+  const warnings = sig.warnings ?? []
+  const targetUrl = resolvedUrl || spec?.url || ''
+  const fromHistory = sentHeaders === undefined
+  const signedCurl = useMemo(() => {
+    if (!targetUrl) return ''
+    return buildSignedCurl({
+      method: spec?.method || 'GET',
+      url: targetUrl,
+      headers: spec?.headers ?? [],
+      sentHeaders,
+      body: sentBody ?? spec?.body,
+      signature: sig,
+    })
+  }, [sig, spec, targetUrl, sentHeaders, sentBody])
+
+  const copyCurl = async () => {
+    if (!signedCurl) return
+    if (await copyText(signedCurl)) {
+      setCurlCopied(true)
+      setTimeout(() => setCurlCopied(false), 1200)
+    }
+  }
+
+  return (
+    <div className={cx('flex flex-col gap-4 p-3', !embedded && 'min-h-0 flex-1 overflow-auto')}>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="mono rounded-full border border-line bg-panel-2 px-2.5 py-0.5 text-xs font-medium">{sig.mode}</span>
+            <span className="mono text-xs break-all text-muted">{sig.timestamp}</span>
+          </div>
+          {signedCurl && (
+            <button type="button" className="btn-outline text-xs" onClick={copyCurl}>
+              {curlCopied ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
+              <span>{curlCopied ? 'Copied cURL' : 'Copy as signed cURL'}</span>
+            </button>
+          )}
+        </div>
+        {signedCurl && fromHistory && (
+          <p className="text-xs text-muted">
+            Signed cURL: variables not resolved (history doesn&apos;t store resolved values).
+          </p>
+        )}
+      </div>
+
+      {warnings.length > 0 && (
+        <div className="rounded-lg border border-warn-border bg-warn-bg p-3 text-xs text-warn-fg">
+          <div className="mb-2 flex items-center gap-1.5 font-semibold">
+            <AlertTriangle size={14} className="shrink-0 text-warn" />
+            <span>
+              {warnings.length} SNAP payload {warnings.length === 1 ? 'warning' : 'warnings'}
+            </span>
+          </div>
+          <ul className="flex flex-col gap-1.5">
+            {warnings.map((w, i) => (
+              <li key={i} className="flex flex-col gap-0.5">
+                <span className="mono font-medium break-all">{w.path}</span>
+                <span className="break-words opacity-90">{w.message}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium tracking-wide text-muted uppercase">Generated headers</span>
+          {sig.generatedHeaders.length > 0 && (
+            <CopyButton text={sig.generatedHeaders.map((h) => `${h.name}: ${h.value}`).join('\n')} label="Copy generated headers" />
+          )}
+        </div>
+        <div className="divide-y divide-line/60 rounded-lg border border-line bg-panel-2">
+          {sig.generatedHeaders.map((h, i) => (
+            <div key={i} className="flex items-start gap-2 px-3 py-2">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:grid sm:grid-cols-[130px_minmax(0,1fr)] sm:gap-2">
+                <span className="mono text-xs break-all text-syn-key">{h.name}</span>
+                <span className="mono text-xs break-all">{h.value}</span>
+              </div>
+              <CopyButton text={h.value} label={`Copy ${h.name}`} />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <TraceField label="String to sign" value={sig.stringToSign} copyLabel="Copy string to sign" />
+
+      {sig.bodyHash && <TraceField label="Body hash (SHA-256)" value={sig.bodyHash} copyLabel="Copy body hash" />}
+
+      {sig.minifiedBody !== undefined && (
+        <TraceField label="Minified body" value={sig.minifiedBody} copyLabel="Copy minified body" emptyText="(empty body)" />
+      )}
+    </div>
+  )
+}
+
+function TraceField({
+  label,
+  value,
+  copyLabel,
+  emptyText,
+}: {
+  label: string
+  value: string
+  copyLabel: string
+  emptyText?: string
+}) {
+  const isEmpty = value === '' && emptyText !== undefined
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <span className="text-xs font-medium tracking-wide text-muted uppercase">{label}</span>
+        {!isEmpty && <CopyButton text={value} label={copyLabel} />}
+      </div>
+      {isEmpty ? (
+        <div className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs text-muted">{emptyText}</div>
+      ) : (
+        <pre className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs break-all whitespace-pre-wrap">{value}</pre>
+      )}
     </div>
   )
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/matrachma/reqbox/internal/config"
 	"github.com/matrachma/reqbox/internal/executor"
+	"github.com/matrachma/reqbox/internal/interpolate"
 	"github.com/matrachma/reqbox/internal/store"
 )
 
@@ -24,11 +25,34 @@ type Server struct {
 	executors *executor.Registry
 	auth      *pinAuth
 	mux       *http.ServeMux
+	now       func() time.Time
+}
+
+// Option configures optional Server dependencies.
+type Option func(*Server)
+
+// WithClock overrides the clock used for request execution and variable resolution.
+func WithClock(fn func() time.Time) Option {
+	return func(s *Server) {
+		if fn != nil {
+			s.now = fn
+		}
+	}
+}
+
+func (s *Server) resolverFor(env *store.Environment) (*interpolate.Resolver, time.Time) {
+	now := s.now()
+	return interpolate.NewWithClock(env.VarMap(), func() time.Time { return now }), now
 }
 
 // New builds the HTTP handler.
-func New(cfg config.Config, st *store.Store, reg *executor.Registry, assets fs.FS, built bool) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, executors: reg, mux: http.NewServeMux()}
+func New(cfg config.Config, st *store.Store, reg *executor.Registry, assets fs.FS, built bool, opts ...Option) (*Server, error) {
+	s := &Server{cfg: cfg, store: st, executors: reg, mux: http.NewServeMux(), now: time.Now}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
 	auth, err := newPinAuth(cfg.PIN, st)
 	if err != nil {
 		return nil, err

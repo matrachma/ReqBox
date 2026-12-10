@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { Code2, Eye, EyeOff, FilePlus2, Paperclip, Plus, Save, Trash2, Wand2 } from 'lucide-react'
 import type { Auth, BodyMode, Extraction, MultipartField, RequestSpec } from '../types'
 import { setQuery } from '../lib/url'
-import { describeRequestProxy, inheritProxyLabel } from '../lib/spec'
+import { describeRequestProxy, inheritProxyLabel, normalizeSnapAuth } from '../lib/spec'
 import { tryParseJSON } from '../lib/format'
+import { appendSnapTemplateHeaders, isOverriddenBySnap } from '../lib/snap'
 import { isDirty, useApp } from '../store'
 import KeyValueEditor from './KeyValueEditor'
 import Code from './LazyCode'
@@ -102,17 +103,29 @@ function HeadersTab() {
       keyList="dl-header-names"
       valueList="dl-header-values"
       addLabel="Add header"
+      rowNotice={(h) => (h.enabled && isOverriddenBySnap(h.key, spec.auth) ? 'overridden by SNAP' : null)}
       onChange={(headers) => update((s) => ({ ...s, headers }))}
     />
   )
 }
 
-function SecretInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+function SecretInput({
+  id,
+  value,
+  onChange,
+  placeholder,
+}: {
+  id?: string
+  value: string
+  onChange: (v: string) => void
+  placeholder?: string
+}) {
   const [show, setShow] = useState(false)
   return (
     <div className="flex gap-1">
       <input
-        className="field mono flex-1"
+        id={id}
+        className="field mono min-w-0 flex-1"
         type={show ? 'text' : 'password'}
         value={value}
         placeholder={placeholder}
@@ -121,7 +134,7 @@ function SecretInput({ value, onChange, placeholder }: { value: string; onChange
         spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
       />
-      <button className="btn-ghost" onClick={() => setShow(!show)} aria-label={show ? 'Hide' : 'Show'}>
+      <button type="button" className="btn-ghost shrink-0" onClick={() => setShow(!show)} aria-label={show ? 'Hide' : 'Show'}>
         {show ? <EyeOff size={18} /> : <Eye size={18} />}
       </button>
     </div>
@@ -137,10 +150,24 @@ function AuthTab() {
     { id: 'bearer', label: 'Bearer' },
     { id: 'basic', label: 'Basic' },
     { id: 'apikey', label: 'API Key' },
+    { id: 'snap', label: 'SNAP' },
   ]
+  const selectType = (type: Auth['type']) => {
+    if (type === 'snap') {
+      update((s) => ({
+        ...s,
+        headers: s.auth.type === 'snap' ? s.headers : appendSnapTemplateHeaders(s.headers),
+        auth: normalizeSnapAuth(s.auth),
+      }))
+    } else {
+      set({ type })
+    }
+  }
+  const snapMode = auth.type === 'snap' ? normalizeSnapAuth(auth).mode! : 'symmetric'
+
   return (
     <div className="flex flex-col gap-4">
-      <Tabs tabs={types} value={auth.type} onChange={(type) => set({ type })} />
+      <Tabs tabs={types} value={auth.type} onChange={selectType} />
       {auth.type === 'none' && <p className="text-sm text-muted">No authentication. Headers you add manually are still sent.</p>}
       {auth.type === 'bearer' && (
         <div>
@@ -180,6 +207,102 @@ function AuthTab() {
               value={auth.in ?? 'header'}
               onChange={(v) => set({ in: v })}
             />
+          </div>
+        </>
+      )}
+      {auth.type === 'snap' && (
+        <>
+          <div>
+            <label className="label">Mode</label>
+            <Tabs
+              tabs={[
+                { id: 'symmetric', label: 'Symmetric' },
+                { id: 'asymmetric', label: 'Asymmetric' },
+              ]}
+              value={snapMode}
+              onChange={(mode) => set({ mode })}
+            />
+          </div>
+          {snapMode === 'asymmetric' ? (
+            <>
+              <div>
+                <label className="label" htmlFor="snap-client-id">
+                  Client ID
+                </label>
+                <input
+                  id="snap-client-id"
+                  className="field mono"
+                  value={auth.clientId ?? ''}
+                  placeholder="{{clientId}}"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  onChange={(e) => set({ clientId: e.target.value })}
+                />
+                <p className="mt-1 text-xs text-muted">
+                  Sent in <span className="mono text-fg">X-CLIENT-KEY</span> and signed as{' '}
+                  <span className="mono text-fg">clientId|X-TIMESTAMP</span>.
+                </p>
+              </div>
+              <div>
+                <label className="label" htmlFor="snap-private-key">
+                  Private key
+                </label>
+                <SecretInput
+                  id="snap-private-key"
+                  value={auth.privateKey ?? ''}
+                  onChange={(privateKey) => set({ privateKey })}
+                  placeholder="{{privateKey}}"
+                />
+                <p className="mt-1 text-xs text-muted">
+                  Store in a secret environment variable, e.g. <span className="mono text-fg">{'{{privateKey}}'}</span>. Accepts bare base64, PEM PKCS#8, or PEM PKCS#1 (whitespace and header lines are stripped).
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <label className="label" htmlFor="snap-client-secret">
+                  Client secret
+                </label>
+                <SecretInput
+                  id="snap-client-secret"
+                  value={auth.clientSecret ?? ''}
+                  onChange={(clientSecret) => set({ clientSecret })}
+                  placeholder="{{clientSecret}}"
+                />
+                <p className="mt-1 text-xs text-muted">
+                  Store in a secret environment variable, e.g. <span className="mono text-fg">{'{{clientSecret}}'}</span>.
+                </p>
+              </div>
+              <div>
+                <label className="label" htmlFor="snap-access-token">
+                  Access token
+                </label>
+                <SecretInput
+                  id="snap-access-token"
+                  value={auth.accessToken ?? ''}
+                  onChange={(accessToken) => set({ accessToken })}
+                  placeholder="{{accessToken}}"
+                />
+              </div>
+            </>
+          )}
+          <div>
+            <label className="label" htmlFor="snap-ts-offset">
+              Timestamp offset
+            </label>
+            <input
+              id="snap-ts-offset"
+              className="field mono"
+              value={auth.timestampOffset ?? '+07:00'}
+              placeholder="+07:00"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              onChange={(e) => set({ timestampOffset: e.target.value })}
+            />
+            <p className="mt-1 text-xs text-muted">UTC offset for X-TIMESTAMP (default +07:00).</p>
           </div>
         </>
       )}

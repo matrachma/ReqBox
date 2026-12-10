@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/matrachma/reqbox/internal/model"
+	"github.com/matrachma/reqbox/internal/snap"
 )
 
 // Formats lists supported export formats.
@@ -77,13 +78,28 @@ func exportURL(spec model.RequestSpec) string {
 	return u
 }
 
+const snapExportComment = "SNAP headers are computed by ReqBox SNAP auth and expire after about 120 s."
+
+func snapCommentLine(spec model.RequestSpec, prefix string) string {
+	if spec.Auth.Type == model.AuthSNAP && len(snap.PlaceholderHeaders(spec.Auth)) > 0 {
+		return prefix + snapExportComment + "\n"
+	}
+	return ""
+}
+
 type header struct{ key, value string }
 
 // exportHeaders returns enabled headers plus auth (except basic, which each
 // exporter renders natively) and a Content-Type for json/raw bodies.
 func exportHeaders(spec model.RequestSpec, includeContentType bool) []header {
+	var snapHeaders []model.SignatureHeader
+	srcHeaders := spec.Headers
+	if spec.Auth.Type == model.AuthSNAP {
+		snapHeaders = snap.PlaceholderHeaders(spec.Auth)
+		srcHeaders = snap.StripHeaderOverrides(srcHeaders, snapHeaders)
+	}
 	var hs []header
-	for _, h := range spec.Headers {
+	for _, h := range srcHeaders {
 		if h.Enabled && strings.TrimSpace(h.Key) != "" {
 			hs = append(hs, header{strings.TrimSpace(h.Key), h.Value})
 		}
@@ -104,6 +120,10 @@ func exportHeaders(spec model.RequestSpec, includeContentType bool) []header {
 	case model.AuthAPIKey:
 		if spec.Auth.In != "query" && spec.Auth.Key != "" {
 			hs = append(hs, header{spec.Auth.Key, spec.Auth.Value})
+		}
+	case model.AuthSNAP:
+		for _, sh := range snapHeaders {
+			hs = append(hs, header{sh.Name, sh.Value})
 		}
 	}
 	if includeContentType && !has("Content-Type") {
@@ -231,7 +251,8 @@ func CurlWithProxy(spec model.RequestSpec, proxy *Proxy) string {
 			}
 		}
 	}
-	return strings.Join(parts, " \\\n  ")
+	cmd := strings.Join(parts, " \\\n  ")
+	return snapCommentLine(spec, "# ") + cmd
 }
 
 // --- JetBrains .http ---
@@ -252,6 +273,7 @@ func HTTPFile(name string, spec model.RequestSpec) string {
 	if spec.Options.TimeoutMs > 0 && spec.Options.TimeoutMs != 30000 {
 		fmt.Fprintf(&b, "# @timeout %d\n", (spec.Options.TimeoutMs+999)/1000)
 	}
+	b.WriteString(snapCommentLine(spec, "# "))
 	b.WriteString(spec.Method + " " + exportURL(spec) + "\n")
 	for _, h := range exportHeaders(spec, true) {
 		b.WriteString(h.key + ": " + h.value + "\n")
@@ -301,7 +323,9 @@ func Python(spec model.RequestSpec) string {
 	hs := exportHeaders(spec, spec.Body.Mode != model.BodyJSON)
 	args := []string{quote(spec.Method), "url"}
 	if len(hs) > 0 {
-		b.WriteString("\nheaders = {\n")
+		b.WriteString("\n")
+		b.WriteString(snapCommentLine(spec, "# "))
+		b.WriteString("headers = {\n")
 		for _, h := range hs {
 			b.WriteString("    " + quote(h.key) + ": " + quote(h.value) + ",\n")
 		}
@@ -380,6 +404,9 @@ func Python(spec model.RequestSpec) string {
 func Fetch(spec model.RequestSpec) string {
 	var b strings.Builder
 	var pre []string
+	if line := strings.TrimSuffix(snapCommentLine(spec, "// "), "\n"); line != "" {
+		pre = append(pre, line)
+	}
 	var opts []string
 	opts = append(opts, "method: "+quote(spec.Method))
 

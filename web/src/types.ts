@@ -8,7 +8,8 @@ export interface KV {
   description?: string
 }
 
-export type AuthType = 'none' | 'bearer' | 'basic' | 'apikey'
+export type AuthType = 'none' | 'bearer' | 'basic' | 'apikey' | 'snap'
+export type SNAPMode = 'asymmetric' | 'symmetric'
 
 export interface Auth {
   type: AuthType
@@ -18,6 +19,12 @@ export interface Auth {
   key?: string
   value?: string
   in?: 'header' | 'query'
+  mode?: SNAPMode
+  clientId?: string
+  privateKey?: string
+  clientSecret?: string
+  accessToken?: string
+  timestampOffset?: string
 }
 
 export interface MultipartField {
@@ -64,6 +71,11 @@ export interface RequestSpec {
   extractions: Extraction[]
 }
 
+export interface Header {
+  name: string
+  value: string
+}
+
 export interface ResponseHeader {
   name: string
   value: string
@@ -105,6 +117,26 @@ export interface ExtractResult {
   error?: string
 }
 
+export interface SignatureHeader {
+  name: string
+  value: string
+}
+
+export interface SignatureWarning {
+  path: string
+  message: string
+}
+
+export interface SignatureTrace {
+  mode: SNAPMode
+  timestamp: string
+  stringToSign: string
+  bodyHash?: string
+  minifiedBody?: string
+  generatedHeaders: SignatureHeader[]
+  warnings?: SignatureWarning[]
+}
+
 export interface ExecuteResult {
   response: ExecResponse | null
   error?: string
@@ -115,6 +147,9 @@ export interface ExecuteResult {
   extractEnvironmentId?: number
   extractError?: string
   historyId?: number
+  signature?: SignatureTrace
+  sentHeaders?: Header[]
+  sentBody?: Body
 }
 
 export interface RequestSummary {
@@ -183,6 +218,7 @@ export interface HistorySummary {
 export interface HistoryEntry extends HistorySummary {
   request: RequestSpec
   response: ExecResponse | null
+  signature?: SignatureTrace
 }
 
 export interface ImportResult {

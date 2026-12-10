@@ -16,6 +16,7 @@ import (
 	"github.com/matrachma/reqbox/internal/extract"
 	"github.com/matrachma/reqbox/internal/interpolate"
 	"github.com/matrachma/reqbox/internal/model"
+	"github.com/matrachma/reqbox/internal/snap"
 	"github.com/matrachma/reqbox/internal/store"
 )
 
@@ -30,15 +31,18 @@ type executeInput struct {
 }
 
 type executeOutput struct {
-	Response      *executor.Response `json:"response"`
-	Error         string             `json:"error,omitempty"`
-	Proxy         string             `json:"proxy,omitempty"`
-	ResolvedURL   string             `json:"resolvedUrl"`
-	Unresolved    []string           `json:"unresolved"`
-	Extracted     []extract.Result   `json:"extracted"`
-	ExtractTarget *int64             `json:"extractEnvironmentId,omitempty"`
-	ExtractError  string             `json:"extractError,omitempty"`
-	HistoryID     int64              `json:"historyId,omitempty"`
+	Response      *executor.Response    `json:"response"`
+	Error         string                `json:"error,omitempty"`
+	Proxy         string                `json:"proxy,omitempty"`
+	ResolvedURL   string                `json:"resolvedUrl"`
+	Unresolved    []string              `json:"unresolved"`
+	Extracted     []extract.Result      `json:"extracted"`
+	ExtractTarget *int64                `json:"extractEnvironmentId,omitempty"`
+	ExtractError  string                `json:"extractError,omitempty"`
+	HistoryID     int64                 `json:"historyId,omitempty"`
+	Signature     *model.SignatureTrace `json:"signature,omitempty"`
+	SentHeaders   []executor.Header     `json:"sentHeaders,omitempty"`
+	SentBody      *model.Body           `json:"sentBody,omitempty"`
 }
 
 // envFor returns the requested (or active) environment, or nil.
@@ -73,39 +77,65 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	resolver := interpolate.New(env.VarMap())
+	resolver, execNow := s.resolverFor(env)
 	resolved := resolver.Spec(in.Request)
-	proxyMode, proxyURL, proxyLabel, proxyErr, err := s.resolveExecutionProxy(ctx, resolved)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
 
 	out := executeOutput{
-		Proxy:       proxyLabel,
 		ResolvedURL: executor.NormalizeURL(resolved.URL),
 		Unresolved:  resolver.Unresolved(in.Request.URL),
 		Extracted:   []extract.Result{},
 	}
 
+	if resolved.Auth.Type == model.AuthSNAP {
+		u, urlErr := executor.BuildURL(&resolved)
+		if urlErr != nil {
+			out.Error = urlErr.Error()
+		} else {
+			urlPath := u.EscapedPath()
+			if urlPath == "" {
+				urlPath = "/"
+			}
+			signedSpec, trace, signErr := snap.Sign(resolved, execNow, urlPath)
+			if signErr != nil {
+				out.Error = signErr.Error()
+			} else {
+				appendUnresolvedSNAPAuthWarnings(trace, in.Request.Auth, resolver)
+				resolved = signedSpec
+				out.Signature = trace
+				out.SentHeaders = collectSentHeaders(resolved.Headers)
+				if trace.MinifiedBody == nil {
+					out.SentBody = sanitizedSentBody(resolved.Method, resolved.Body)
+				}
+			}
+		}
+	}
+
 	start := time.Now()
 	var resp *executor.Response
-	if proxyErr != "" {
-		out.Error = proxyErr
-	} else {
-		var execErr error
-		resp, execErr = s.executors.Execute(ctx, &executor.Request{
-			Spec:      resolved,
-			ProxyMode: proxyMode,
-			ProxyURL:  proxyURL,
-		})
-		if execErr != nil {
-			out.Error = execErr.Error()
+	if out.Error == "" {
+		proxyMode, proxyURL, proxyLabel, proxyErr, err := s.resolveExecutionProxy(ctx, resolved)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		out.Proxy = proxyLabel
+		if proxyErr != "" {
+			out.Error = proxyErr
 		} else {
-			out.Response = resp
-			if len(in.Request.Extractions) > 0 {
-				out.Extracted = extract.Apply(in.Request.Extractions, resp)
-				s.applyExtractions(ctx, env, &out)
+			var execErr error
+			resp, execErr = s.executors.Execute(ctx, &executor.Request{
+				Spec:      resolved,
+				ProxyMode: proxyMode,
+				ProxyURL:  proxyURL,
+			})
+			if execErr != nil {
+				out.Error = execErr.Error()
+			} else {
+				out.Response = resp
+				if len(in.Request.Extractions) > 0 {
+					out.Extracted = extract.Apply(in.Request.Extractions, resp)
+					s.applyExtractions(ctx, env, &out)
+				}
 			}
 		}
 	}
@@ -118,6 +148,7 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 			Request:   in.Request,
 			Error:     out.Error,
 			Proxy:     out.Proxy,
+			Signature: out.Signature,
 		}
 		if resp != nil {
 			h.Status = resp.Status
@@ -256,4 +287,66 @@ func historySnapshot(resp *executor.Response) *executor.Response {
 		}
 	}
 	return &snap
+}
+
+func appendUnresolvedSNAPAuthWarnings(trace *model.SignatureTrace, rawAuth model.Auth, resolver *interpolate.Resolver) {
+	if trace == nil {
+		return
+	}
+	type fieldCheck struct {
+		path string
+		raw  string
+	}
+	var checks []fieldCheck
+	switch trace.Mode {
+	case model.SNAPModeSymmetric:
+		checks = []fieldCheck{
+			{path: "auth.accessToken", raw: rawAuth.AccessToken},
+			{path: "auth.clientSecret", raw: rawAuth.ClientSecret},
+		}
+	case model.SNAPModeAsymmetric:
+		checks = []fieldCheck{
+			{path: "auth.clientId", raw: rawAuth.ClientID},
+		}
+	}
+	for _, fc := range checks {
+		for _, name := range resolver.Unresolved(fc.raw) {
+			trace.Warnings = append(trace.Warnings, model.SignatureWarning{
+				Path:    fc.path,
+				Message: fmt.Sprintf("unresolved variable {{%s}} was signed literally", name),
+			})
+		}
+	}
+}
+
+func collectSentHeaders(headers []model.KV) []executor.Header {
+	var out []executor.Header
+	for _, h := range headers {
+		k := strings.TrimSpace(h.Key)
+		if !h.Enabled || k == "" {
+			continue
+		}
+		out = append(out, executor.Header{Name: k, Value: h.Value})
+	}
+	return out
+}
+
+func sanitizedSentBody(method string, b model.Body) *model.Body {
+	if method == http.MethodHead || b.Mode == "" || b.Mode == model.BodyNone {
+		return nil
+	}
+	cp := b
+	if b.Form != nil {
+		cp.Form = append([]model.KV(nil), b.Form...)
+	}
+	if b.Multipart != nil {
+		cp.Multipart = make([]model.MultipartField, len(b.Multipart))
+		for i, f := range b.Multipart {
+			if f.Type == "file" {
+				f.Value = ""
+			}
+			cp.Multipart[i] = f
+		}
+	}
+	return &cp
 }

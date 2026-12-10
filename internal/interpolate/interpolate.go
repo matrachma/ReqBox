@@ -2,7 +2,7 @@
 //
 // Besides environment variables, a few dynamic variables are supported:
 // {{$uuid}}, {{$timestamp}} (unix seconds), {{$isoTimestamp}},
-// {{$randomInt}} (0-1000).
+// {{$randomInt}} (0-1000), {{$randomDigits:N}} (N decimal digits, max 64).
 package interpolate
 
 import (
@@ -19,38 +19,65 @@ import (
 
 var varRe = regexp.MustCompile(`\{\{\s*([^{}\s][^{}]*?)\s*\}\}`)
 
-const maxPasses = 5
+const (
+	maxPasses       = 5
+	maxRandomDigits = 64
+)
 
 // Resolver substitutes variables.
 type Resolver struct {
 	vars map[string]string
 	now  func() time.Time
+	memo map[string]string
 }
 
-// New returns a resolver for the given variables.
+// New returns a resolver for the given variables using time.Now.
 func New(vars map[string]string) *Resolver {
+	return NewWithClock(vars, nil)
+}
+
+// NewWithClock returns a resolver for the given variables using now as its clock.
+// If now is nil, time.Now is used.
+func NewWithClock(vars map[string]string, now func() time.Time) *Resolver {
 	if vars == nil {
 		vars = map[string]string{}
 	}
-	return &Resolver{vars: vars, now: time.Now}
+	if now == nil {
+		now = time.Now
+	}
+	return &Resolver{vars: vars, now: now, memo: map[string]string{}}
 }
 
 func (r *Resolver) lookup(name string) (string, bool) {
 	if v, ok := r.vars[name]; ok {
 		return v, true
 	}
+	if v, ok := r.memo[name]; ok {
+		return v, true
+	}
+	var val string
+	var ok bool
 	switch name {
 	case "$uuid", "$guid", "$random.uuid":
-		return newUUID(), true
+		val, ok = newUUID(), true
 	case "$timestamp":
-		return fmt.Sprint(r.now().Unix()), true
+		val, ok = fmt.Sprint(r.now().Unix()), true
 	case "$isoTimestamp":
-		return r.now().UTC().Format(time.RFC3339), true
+		val, ok = r.now().UTC().Format(time.RFC3339), true
 	case "$randomInt":
 		n, _ := rand.Int(rand.Reader, big.NewInt(1001))
-		return n.String(), true
+		val, ok = n.String(), true
+	default:
+		if arg, hasPrefix := strings.CutPrefix(name, "$randomDigits:"); hasPrefix {
+			if n, valid := parseRandomDigitsLen(arg); valid {
+				val, ok = randomDigits(n), true
+			}
+		}
 	}
-	return "", false
+	if ok {
+		r.memo[name] = val
+	}
+	return val, ok
 }
 
 // String resolves variables in s. Unknown variables are left untouched.
@@ -93,13 +120,19 @@ func (r *Resolver) Spec(spec model.RequestSpec) model.RequestSpec {
 	out.Params = r.kvs(spec.Params)
 	out.Headers = r.kvs(spec.Headers)
 	out.Auth = model.Auth{
-		Type:     spec.Auth.Type,
-		Token:    r.String(spec.Auth.Token),
-		Username: r.String(spec.Auth.Username),
-		Password: r.String(spec.Auth.Password),
-		Key:      r.String(spec.Auth.Key),
-		Value:    r.String(spec.Auth.Value),
-		In:       spec.Auth.In,
+		Type:            spec.Auth.Type,
+		Token:           r.String(spec.Auth.Token),
+		Username:        r.String(spec.Auth.Username),
+		Password:        r.String(spec.Auth.Password),
+		Key:             r.String(spec.Auth.Key),
+		Value:           r.String(spec.Auth.Value),
+		In:              spec.Auth.In,
+		Mode:            r.String(spec.Auth.Mode),
+		ClientID:        r.String(spec.Auth.ClientID),
+		PrivateKey:      r.String(spec.Auth.PrivateKey),
+		ClientSecret:    r.String(spec.Auth.ClientSecret),
+		AccessToken:     r.String(spec.Auth.AccessToken),
+		TimestampOffset: r.String(spec.Auth.TimestampOffset),
 	}
 	out.Body = model.Body{
 		Mode:        spec.Body.Mode,
@@ -140,4 +173,38 @@ func newUUID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func parseRandomDigitsLen(arg string) (int, bool) {
+	if arg == "" {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+		if n > maxRandomDigits {
+			n = maxRandomDigits
+		}
+	}
+	if n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func randomDigits(n int) string {
+	ten := big.NewInt(10)
+	out := make([]byte, n)
+	for i := range out {
+		d, err := rand.Int(rand.Reader, ten)
+		if err != nil {
+			panic("interpolate: crypto/rand failed: " + err.Error())
+		}
+		out[i] = '0' + byte(d.Int64())
+	}
+	return string(out)
 }

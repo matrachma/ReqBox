@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/matrachma/reqbox/internal/model"
 )
@@ -26,8 +28,9 @@ type HistorySummary struct {
 // HistoryEntry is a full history record.
 type HistoryEntry struct {
 	HistorySummary
-	Request  model.RequestSpec `json:"request"`
-	Response json.RawMessage   `json:"response"`
+	Request   model.RequestSpec     `json:"request"`
+	Response  json.RawMessage       `json:"response"`
+	Signature *model.SignatureTrace `json:"signature,omitempty"`
 }
 
 // HistoryInput is used to record an execution.
@@ -41,7 +44,8 @@ type HistoryInput struct {
 	Error      string
 	Proxy      string
 	Request    model.RequestSpec
-	Response   any // JSON-serialisable snapshot, may be nil
+	Response   any                   // JSON-serialisable snapshot, may be nil
+	Signature  *model.SignatureTrace // SNAP signature trace, may be nil
 }
 
 // AddHistory records an execution and prunes old entries beyond the cap.
@@ -49,6 +53,10 @@ func (s *Store) AddHistory(ctx context.Context, in HistoryInput) (int64, error) 
 	var resp any
 	if in.Response != nil {
 		resp = mustJSON(in.Response)
+	}
+	var sig any
+	if in.Signature != nil {
+		sig = mustJSON(in.Signature)
 	}
 	var id int64
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
@@ -63,9 +71,9 @@ func (s *Store) AddHistory(ctx context.Context, in HistoryInput) (int64, error) 
 				reqID = nil
 			}
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO history(request_id, method, url, status, duration_ms, size, error, proxy, request, response)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			nullInt(reqID), in.Method, in.URL, in.Status, in.DurationMs, in.Size, in.Error, in.Proxy, mustJSON(in.Request), resp)
+		res, err := tx.ExecContext(ctx, `INSERT INTO history(request_id, method, url, status, duration_ms, size, error, proxy, request, response, signature)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			nullInt(reqID), in.Method, in.URL, in.Status, in.DurationMs, in.Size, in.Error, in.Proxy, mustJSON(in.Request), resp, sig)
 		if err != nil {
 			return err
 		}
@@ -107,8 +115,9 @@ func (s *Store) GetHistory(ctx context.Context, id int64) (HistoryEntry, error) 
 	var reqID sql.NullInt64
 	var reqJSON string
 	var respJSON sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id, request_id, method, url, status, duration_ms, size, error, proxy, created_at, request, response
-		FROM history WHERE id = ?`, id).Scan(&h.ID, &reqID, &h.Method, &h.URL, &h.Status, &h.DurationMs, &h.Size, &h.Error, &h.Proxy, &h.CreatedAt, &reqJSON, &respJSON)
+	var sigJSON sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT id, request_id, method, url, status, duration_ms, size, error, proxy, created_at, request, response, signature
+		FROM history WHERE id = ?`, id).Scan(&h.ID, &reqID, &h.Method, &h.URL, &h.Status, &h.DurationMs, &h.Size, &h.Error, &h.Proxy, &h.CreatedAt, &reqJSON, &respJSON, &sigJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return h, ErrNotFound
 	}
@@ -123,6 +132,15 @@ func (s *Store) GetHistory(ctx context.Context, id int64) (HistoryEntry, error) 
 		h.Response = json.RawMessage(respJSON.String)
 	} else {
 		h.Response = json.RawMessage("null")
+	}
+	if sigJSON.Valid {
+		if raw := strings.TrimSpace(sigJSON.String); raw != "" && raw != "null" {
+			var sig model.SignatureTrace
+			if err := json.Unmarshal([]byte(raw), &sig); err != nil {
+				return h, fmt.Errorf("unmarshal history signature: %w", err)
+			}
+			h.Signature = &sig
+		}
 	}
 	return h, nil
 }

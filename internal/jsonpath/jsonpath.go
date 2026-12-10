@@ -19,11 +19,45 @@ package jsonpath
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 )
+
+var memberIdentRe = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$-]*$`)
+
+// FormatMember appends key to parent as a JSONPath member segment (dot form
+// for identifiers, single-quoted bracket form otherwise). Keep in step with
+// pathFromKeys in web/src/lib/jsonpath.ts.
+func FormatMember(parent, key string) string {
+	if memberIdentRe.MatchString(key) {
+		return parent + "." + key
+	}
+	return parent + "['" + escapeMemberKey(key) + "']"
+}
+
+func escapeMemberKey(key string) string {
+	var b strings.Builder
+	for i := 0; i < len(key); i++ {
+		switch key[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '\'':
+			b.WriteString(`\'`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			b.WriteByte(key[i])
+		}
+	}
+	return b.String()
+}
 
 // Path is a compiled JSONPath expression.
 type Path struct {

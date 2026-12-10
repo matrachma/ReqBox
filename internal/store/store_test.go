@@ -197,3 +197,29 @@ func TestDefaultProxyLifecycle(t *testing.T) {
 		t.Fatalf("dangling DefaultProxyID = %v, %v; want nil, nil", id, err)
 	}
 }
+
+func TestGetHistorySignatureErrors(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t, 5)
+
+	id, err := s.AddHistory(ctx, HistoryInput{Method: "GET", URL: "http://x", Request: model.NewRequestSpec()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"", "null"} {
+		if _, err := s.DB().ExecContext(ctx, `UPDATE history SET signature = ? WHERE id = ?`, raw, id); err != nil {
+			t.Fatal(err)
+		}
+		entry, err := s.GetHistory(ctx, id)
+		if err != nil || entry.Signature != nil {
+			t.Fatalf("GetHistory(%q) = (%+v, %v), want nil signature and nil error", raw, entry.Signature, err)
+		}
+	}
+
+	if _, err := s.DB().ExecContext(ctx, `UPDATE history SET signature = '{not-json' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetHistory(ctx, id); err == nil {
+		t.Fatal("expected error for malformed history.signature JSON")
+	}
+}

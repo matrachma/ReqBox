@@ -16,6 +16,14 @@ const (
 	AuthBearer = "bearer"
 	AuthBasic  = "basic"
 	AuthAPIKey = "apikey"
+	AuthSNAP   = "snap"
+)
+
+// SNAP auth modes and defaults.
+const (
+	SNAPModeAsymmetric         = "asymmetric"
+	SNAPModeSymmetric          = "symmetric"
+	DefaultSNAPTimestampOffset = "+07:00"
 )
 
 // Body modes.
@@ -48,13 +56,51 @@ func (kv *KV) UnmarshalJSON(b []byte) error {
 
 // Auth describes request authentication.
 type Auth struct {
-	Type     string `json:"type"` // none|bearer|basic|apikey
-	Token    string `json:"token,omitempty"`
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
-	Key      string `json:"key,omitempty"`   // apikey name
-	Value    string `json:"value,omitempty"` // apikey value
-	In       string `json:"in,omitempty"`    // apikey location: header|query
+	Type            string `json:"type"` // none|bearer|basic|apikey|snap
+	Token           string `json:"token,omitempty"`
+	Username        string `json:"username,omitempty"`
+	Password        string `json:"password,omitempty"`
+	Key             string `json:"key,omitempty"`   // apikey name
+	Value           string `json:"value,omitempty"` // apikey value
+	In              string `json:"in,omitempty"`    // apikey location: header|query
+	Mode            string `json:"mode,omitempty"`
+	ClientID        string `json:"clientId,omitempty"`
+	PrivateKey      string `json:"privateKey,omitempty"`
+	ClientSecret    string `json:"clientSecret,omitempty"`
+	AccessToken     string `json:"accessToken,omitempty"`
+	TimestampOffset string `json:"timestampOffset,omitempty"`
+}
+
+// Normalize fills default Auth values.
+func (a *Auth) Normalize() {
+	if a.Type == "" {
+		a.Type = AuthNone
+	}
+	if a.Type == AuthSNAP {
+		a.Mode = strings.TrimSpace(a.Mode)
+		if !strings.Contains(a.Mode, "{{") {
+			a.Mode = strings.ToLower(a.Mode)
+		}
+		if a.Mode == "" {
+			a.Mode = SNAPModeSymmetric
+		}
+		a.TimestampOffset = strings.TrimSpace(a.TimestampOffset)
+		if a.TimestampOffset == "" {
+			a.TimestampOffset = DefaultSNAPTimestampOffset
+		}
+	}
+}
+
+// UnmarshalJSON fills default Auth values when unmarshaling.
+func (a *Auth) UnmarshalJSON(b []byte) error {
+	type alias Auth
+	var v alias
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*a = Auth(v)
+	a.Normalize()
+	return nil
 }
 
 // MultipartField is one multipart/form-data part. For file parts, Value holds
@@ -175,9 +221,7 @@ func (r *RequestSpec) Normalize() {
 	if r.Extractions == nil {
 		r.Extractions = []Extraction{}
 	}
-	if r.Auth.Type == "" {
-		r.Auth.Type = AuthNone
-	}
+	r.Auth.Normalize()
 	if r.Body.Mode == "" {
 		r.Body.Mode = BodyNone
 	}
@@ -185,6 +229,30 @@ func (r *RequestSpec) Normalize() {
 		r.Options.TimeoutMs = 30000
 	}
 	r.Options.Proxy = strings.TrimSpace(r.Options.Proxy)
+}
+
+// SignatureHeader is a header produced by SNAP request signing.
+type SignatureHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// SignatureWarning records a SNAP lint warning on a signed payload without altering it.
+type SignatureWarning struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
+// SignatureTrace records the inputs and headers produced during SNAP signing.
+// It never includes private keys or client secrets.
+type SignatureTrace struct {
+	Mode             string             `json:"mode"`
+	Timestamp        string             `json:"timestamp"`
+	StringToSign     string             `json:"stringToSign"`
+	BodyHash         string             `json:"bodyHash,omitempty"`
+	MinifiedBody     *string            `json:"minifiedBody,omitempty"`
+	GeneratedHeaders []SignatureHeader  `json:"generatedHeaders"`
+	Warnings         []SignatureWarning `json:"warnings,omitempty"`
 }
 
 // HeaderValue returns the first enabled header value matching name
