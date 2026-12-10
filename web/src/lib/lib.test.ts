@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { compile, pathFromKeys, query } from './jsonpath'
 import { parseQuery, setQuery } from './url'
-import { describeRequestProxy, formatProxyMeta, inheritProxyLabel, normalizeSpec, syncParamsFromUrl } from './spec'
+import { describeRequestProxy, formatProxyMeta, inheritProxyLabel, normalizeSnapAuth, normalizeSpec, syncParamsFromUrl } from './spec'
 import { bodyKind, prettyMarkup } from './format'
 import { applyTheme, parseTheme, resolveTheme, THEME_COLORS } from './theme'
 import { appendSnapTemplateHeaders, isOverriddenBySnap, snapOverriddenHeaders } from './snap'
@@ -123,6 +123,40 @@ describe('url params sync', () => {
     const nonSnap = normalizeSpec({ auth: { type: 'bearer', token: 't' } })
     expect(nonSnap.auth.mode).toBeUndefined()
     expect(nonSnap.auth.timestampOffset).toBeUndefined()
+  })
+
+  it('normalizes SNAP auth directly via normalizeSnapAuth', () => {
+    expect(normalizeSnapAuth({})).toEqual({
+      type: 'snap',
+      mode: 'symmetric',
+      timestampOffset: '+07:00',
+    })
+    expect(
+      normalizeSnapAuth({
+        type: 'none',
+        mode: '  ' as never,
+        timestampOffset: '',
+        clientId: '{{clientId}}',
+      }),
+    ).toEqual({
+      type: 'snap',
+      mode: 'symmetric',
+      timestampOffset: '+07:00',
+      clientId: '{{clientId}}',
+    })
+    expect(
+      normalizeSnapAuth({
+        type: 'snap',
+        mode: 'asymmetric',
+        timestampOffset: '-05:00',
+        privateKey: '{{privateKey}}',
+      }),
+    ).toEqual({
+      type: 'snap',
+      mode: 'asymmetric',
+      timestampOffset: '-05:00',
+      privateKey: '{{privateKey}}',
+    })
   })
 })
 

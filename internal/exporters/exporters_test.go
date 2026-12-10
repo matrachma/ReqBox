@@ -245,6 +245,30 @@ func TestSNAPCurlExport(t *testing.T) {
 			t.Errorf("curl asymmetric unexpectedly contained %q:\n%s", unwanted, asymOut)
 		}
 	}
+	if kind := importers.Detect(asymOut); kind != importers.KindCurl {
+		t.Errorf("Detect(asymOut) = %q, want %q", kind, importers.KindCurl)
+	}
+	asymBack, err := importers.ParseCurl(asymOut)
+	if err != nil {
+		t.Fatalf("re-import curl asymmetric failed: %v\n%s", err, asymOut)
+	}
+	if asymBack.Method != "POST" || asymBack.URL != "https://api.example.com/v1.0/access-token/b2b" ||
+		asymBack.Body.Mode != model.BodyJSON || asymBack.Body.Raw != `{"grantType":"client_credentials"}` {
+		t.Errorf("re-import curl asymmetric mismatch: %+v", asymBack)
+	}
+	if asymBack.Auth.Type == model.AuthSNAP {
+		t.Errorf("curl asymmetric importer unexpectedly produced snap auth: %+v", asymBack.Auth)
+	}
+	for k, wantV := range map[string]string{
+		"X-PARTNER-ID": "partner-01",
+		"X-TIMESTAMP":  "<YYYY-MM-DDTHH:mm:ss+07:00>",
+		"X-CLIENT-KEY": "<client-id>",
+		"X-SIGNATURE":  "<snap-signature>",
+	} {
+		if gotV, ok := asymBack.HeaderValue(k); !ok || gotV != wantV {
+			t.Errorf("curl asymmetric re-import header %s = (%q, %v), want (%q, true)", k, gotV, ok, wantV)
+		}
+	}
 
 	symOut, err := Export("curl", "Payment", sampleSNAPSymmetric())
 	if err != nil {
@@ -264,6 +288,32 @@ func TestSNAPCurlExport(t *testing.T) {
 	for _, unwanted := range []string{"stale-ts", "stale-token", "stale-sig", "X-CLIENT-KEY", "super-secret-client-secret", "super-secret-access-token"} {
 		if strings.Contains(symOut, unwanted) {
 			t.Errorf("curl symmetric unexpectedly contained %q:\n%s", unwanted, symOut)
+		}
+	}
+	if kind := importers.Detect(symOut); kind != importers.KindCurl {
+		t.Errorf("Detect(symOut) = %q, want %q", kind, importers.KindCurl)
+	}
+	symBack, err := importers.ParseCurl(symOut)
+	if err != nil {
+		t.Fatalf("re-import curl symmetric failed: %v\n%s", err, symOut)
+	}
+	if symBack.Method != "POST" || symBack.URL != "https://api.example.com/v1.0/transfer-va/payment" ||
+		symBack.Body.Mode != model.BodyJSON || symBack.Body.Raw != `{"amount":"10000.00"}` {
+		t.Errorf("re-import curl symmetric mismatch: %+v", symBack)
+	}
+	if symBack.Auth.Type == model.AuthSNAP {
+		t.Errorf("curl symmetric importer unexpectedly produced snap auth: %+v", symBack.Auth)
+	}
+	if symBack.Auth.Type != model.AuthBearer || symBack.Auth.Token != "<access-token>" {
+		t.Errorf("curl symmetric re-import auth = %+v, want bearer <access-token>", symBack.Auth)
+	}
+	for k, wantV := range map[string]string{
+		"X-EXTERNAL-ID": "ext-999",
+		"X-TIMESTAMP":   "<YYYY-MM-DDTHH:mm:ss-05:00>",
+		"X-SIGNATURE":   "<snap-signature>",
+	} {
+		if gotV, ok := symBack.HeaderValue(k); !ok || gotV != wantV {
+			t.Errorf("curl symmetric re-import header %s = (%q, %v), want (%q, true)", k, gotV, ok, wantV)
 		}
 	}
 }

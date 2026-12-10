@@ -150,6 +150,34 @@ var curlBoolFlags = map[string]string{
 
 var jsonLike = regexp.MustCompile(`^\s*[\[{]`)
 
+// stripLeadingShellComments strips leading blank lines and shell comment lines
+// (lines whose trimmed content is empty or starts with "#") before tokenizing
+// a cURL command, leaving "#" inside arguments, URLs, or bodies untouched.
+func stripLeadingShellComments(cmd string) string {
+	i := 0
+	for i < len(cmd) {
+		end := strings.IndexAny(cmd[i:], "\r\n")
+		var line string
+		var next int
+		if end < 0 {
+			line = cmd[i:]
+			next = len(cmd)
+		} else {
+			line = cmd[i : i+end]
+			next = i + end + 1
+			if cmd[i+end] == '\r' && next < len(cmd) && cmd[next] == '\n' {
+				next++
+			}
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			return cmd[i:]
+		}
+		i = next
+	}
+	return ""
+}
+
 // ParseCurl parses a cURL command into a request spec.
 func ParseCurl(cmd string) (model.RequestSpec, error) {
 	spec, _, err := ParseCurlWithProxy(cmd)
@@ -160,7 +188,8 @@ func ParseCurl(cmd string) (model.RequestSpec, error) {
 // any -x / --proxy URL found in the command.
 func ParseCurlWithProxy(cmd string) (model.RequestSpec, string, error) {
 	spec := model.NewRequestSpec()
-	words, err := tokenize(strings.TrimSpace(cmd))
+	cleaned := stripLeadingShellComments(strings.TrimPrefix(cmd, "\uFEFF"))
+	words, err := tokenize(strings.TrimSpace(cleaned))
 	if err != nil {
 		return spec, "", err
 	}

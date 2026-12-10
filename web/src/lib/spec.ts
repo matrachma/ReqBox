@@ -14,16 +14,25 @@ export function newSpec(): RequestSpec {
   }
 }
 
+/** Normalize SNAP auth fields, filling default mode and timestampOffset. */
+export function normalizeSnapAuth(auth: Partial<Auth>): Auth {
+  return {
+    ...auth,
+    type: 'snap',
+    mode: (auth.mode?.trim() ? auth.mode : 'symmetric') as SNAPMode,
+    timestampOffset: auth.timestampOffset?.trim() ? auth.timestampOffset : '+07:00',
+  }
+}
+
 /** Fill in missing fields and re-derive enabled params from the URL. */
 export function normalizeSpec(s: Partial<RequestSpec> | null | undefined): RequestSpec {
   const d = newSpec()
-  const auth: Auth = { ...d.auth, ...s?.auth }
+  let auth: Auth = { ...d.auth, ...s?.auth }
   if (!auth.type) {
     auth.type = 'none'
   }
   if (auth.type === 'snap') {
-    auth.mode = (auth.mode?.trim() ? auth.mode : 'symmetric') as SNAPMode
-    auth.timestampOffset = auth.timestampOffset?.trim() ? auth.timestampOffset : '+07:00'
+    auth = normalizeSnapAuth(auth)
   }
   const spec: RequestSpec = {
     ...d,

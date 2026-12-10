@@ -168,3 +168,70 @@ func TestParseCurlWithProxy(t *testing.T) {
 		})
 	}
 }
+
+func TestParseCurlLeadingCommentsAndPreservedHashes(t *testing.T) {
+	cmd := "\n  # leading comment\r\n# second comment\r\n" +
+		"curl -X POST 'https://api.example.com/items#section' \\\n" +
+		"  -H 'Content-Type: text/plain' \\\n" +
+		"  --data-raw 'line1\n# body comment must stay'"
+	s, err := ParseCurl(cmd)
+	if err != nil {
+		t.Fatalf("ParseCurl with leading comments: %v", err)
+	}
+	if s.Method != "POST" || s.URL != "https://api.example.com/items#section" {
+		t.Errorf("method/url = %s %s", s.Method, s.URL)
+	}
+	if s.Body.Mode != model.BodyRaw || s.Body.Raw != "line1\n# body comment must stay" {
+		t.Errorf("body = %+v", s.Body)
+	}
+
+	if _, err := ParseCurl("# comment only\n   \n# another"); err == nil {
+		t.Error("expected error for comment-only input")
+	}
+}
+
+func TestDetectLeadingComments(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "snap curl with leading comment",
+			content: "# SNAP headers are computed by ReqBox SNAP auth and expire after about 120 s.\ncurl 'https://api.example.com/v1' -H 'X-SIGNATURE: <snap-signature>'",
+			want:    KindCurl,
+		},
+		{
+			name:    "multiple leading comments and /usr/bin/curl",
+			content: "\n  # comment 1\r\n# comment 2\r\n/usr/bin/curl -X POST https://api.example.com",
+			want:    KindCurl,
+		},
+		{
+			name:    "leading comment and curl.exe",
+			content: "# windows\ncurl.exe https://api.example.com",
+			want:    KindCurl,
+		},
+		{
+			name:    "http file with ### separator and GET",
+			content: "### List users\nGET https://api.example.com/users\nAccept: application/json",
+			want:    KindHTTPFile,
+		},
+		{
+			name:    "http file with directive comment before request",
+			content: "# @no-redirect\nPOST https://api.example.com/users",
+			want:    KindHTTPFile,
+		},
+		{
+			name:    "http file with file variable before ###",
+			content: "@host = https://api.example.com\n### Get\nGET {{host}}/ping",
+			want:    KindHTTPFile,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Detect(tc.content); got != tc.want {
+				t.Errorf("Detect(%q) = %q, want %q", tc.content, got, tc.want)
+			}
+		})
+	}
+}

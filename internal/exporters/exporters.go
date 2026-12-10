@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/matrachma/reqbox/internal/model"
+	"github.com/matrachma/reqbox/internal/snap"
 )
 
 // Formats lists supported export formats.
@@ -79,52 +80,19 @@ func exportURL(spec model.RequestSpec) string {
 
 const snapExportComment = "SNAP headers are computed by ReqBox SNAP auth and expire after about 120 s."
 
-var snapOffsetRe = regexp.MustCompile(`^[+-](?:[01]\d|2[0-3]):[0-5]\d$`)
-
-func snapPlaceholderHeaders(auth model.Auth) []header {
-	offset := strings.TrimSpace(auth.TimestampOffset)
-	if !snapOffsetRe.MatchString(offset) {
-		offset = model.DefaultSNAPTimestampOffset
-	}
-	tsPlaceholder := "<YYYY-MM-DDTHH:mm:ss" + offset + ">"
-	if strings.EqualFold(strings.TrimSpace(auth.Mode), model.SNAPModeAsymmetric) {
-		return []header{
-			{key: "X-TIMESTAMP", value: tsPlaceholder},
-			{key: "X-CLIENT-KEY", value: "<client-id>"},
-			{key: "X-SIGNATURE", value: "<snap-signature>"},
-		}
-	}
-	return []header{
-		{key: "X-TIMESTAMP", value: tsPlaceholder},
-		{key: "Authorization", value: "Bearer <access-token>"},
-		{key: "X-SIGNATURE", value: "<snap-signature>"},
-	}
-}
-
-func stripOverriddenHeaders(hs []header, overrides []header) []header {
-	out := make([]header, 0, len(hs))
-	for _, h := range hs {
-		overridden := false
-		for _, ov := range overrides {
-			if strings.EqualFold(h.key, ov.key) {
-				overridden = true
-				break
-			}
-		}
-		if !overridden {
-			out = append(out, h)
-		}
-	}
-	return out
-}
-
 type header struct{ key, value string }
 
 // exportHeaders returns enabled headers plus auth (except basic, which each
 // exporter renders natively) and a Content-Type for json/raw bodies.
 func exportHeaders(spec model.RequestSpec, includeContentType bool) []header {
+	var snapHeaders []model.SignatureHeader
+	srcHeaders := spec.Headers
+	if spec.Auth.Type == model.AuthSNAP {
+		snapHeaders = snap.PlaceholderHeaders(spec.Auth)
+		srcHeaders = snap.StripHeaderOverrides(srcHeaders, snapHeaders)
+	}
 	var hs []header
-	for _, h := range spec.Headers {
+	for _, h := range srcHeaders {
 		if h.Enabled && strings.TrimSpace(h.Key) != "" {
 			hs = append(hs, header{strings.TrimSpace(h.Key), h.Value})
 		}
@@ -147,9 +115,9 @@ func exportHeaders(spec model.RequestSpec, includeContentType bool) []header {
 			hs = append(hs, header{spec.Auth.Key, spec.Auth.Value})
 		}
 	case model.AuthSNAP:
-		snapHeaders := snapPlaceholderHeaders(spec.Auth)
-		hs = stripOverriddenHeaders(hs, snapHeaders)
-		hs = append(hs, snapHeaders...)
+		for _, sh := range snapHeaders {
+			hs = append(hs, header{sh.Name, sh.Value})
+		}
 	}
 	if includeContentType && !has("Content-Type") {
 		switch spec.Body.Mode {

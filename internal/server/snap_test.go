@@ -351,22 +351,35 @@ func TestExecuteSNAPSymmetricEmptyBodyAndErrors(t *testing.T) {
 		t.Fatalf("HEAD body: code=%d err=%q lastBody=%q sig=%+v", code, out.Error, lastBody, out.Signature)
 	}
 
-	// 6. Disabled-only form & multipart bodies count as empty body.
-	for _, mode := range []string{"form", "multipart"} {
-		bodyDoc := map[string]any{"mode": mode}
-		if mode == "form" {
-			bodyDoc["form"] = []map[string]any{{"key": "a", "value": "1", "enabled": false}}
+	// 6. Disabled-only and empty-key enabled form & multipart bodies count as empty body.
+	for _, tc := range []struct {
+		name string
+		mode string
+		item map[string]any
+	}{
+		{name: "form disabled", mode: "form", item: map[string]any{"key": "a", "value": "1", "enabled": false}},
+		{name: "multipart disabled", mode: "multipart", item: map[string]any{"key": "a", "value": "1", "type": "text", "enabled": false}},
+		{name: "form empty key enabled", mode: "form", item: map[string]any{"key": "", "value": "1", "enabled": true}},
+		{name: "multipart empty key enabled", mode: "multipart", item: map[string]any{"key": "", "value": "1", "type": "text", "enabled": true}},
+	} {
+		bodyDoc := map[string]any{"mode": tc.mode}
+		if tc.mode == "form" {
+			bodyDoc["form"] = []map[string]any{tc.item}
 		} else {
-			bodyDoc["multipart"] = []map[string]any{{"key": "a", "value": "1", "type": "text", "enabled": false}}
+			bodyDoc["multipart"] = []map[string]any{tc.item}
 		}
+		lastBody = "not-empty"
+		lastCT = "not-checked"
 		code, _, out = postRaw(map[string]any{
 			"method": "POST",
-			"url":    target.URL + "/" + mode + "-disabled",
+			"url":    target.URL + "/" + strings.ReplaceAll(tc.name, " ", "-"),
 			"auth":   map[string]any{"type": model.AuthSNAP, "clientSecret": "sec", "accessToken": "tok"},
 			"body":   bodyDoc,
 		})
-		if code != 200 || out.Error != "" || lastBody != "" || strings.Contains(lastCT, "multipart") || out.Signature.BodyHash != emptyHash {
-			t.Fatalf("%s disabled: code=%d err=%q body=%q ct=%q sig=%+v", mode, code, out.Error, lastBody, lastCT, out.Signature)
+		if code != 200 || out.Error != "" || lastBody != "" || strings.Contains(lastCT, "multipart") ||
+			out.Signature == nil || out.Signature.BodyHash != emptyHash ||
+			out.Signature.MinifiedBody == nil || *out.Signature.MinifiedBody != "" {
+			t.Fatalf("%s: code=%d err=%q body=%q ct=%q sig=%+v", tc.name, code, out.Error, lastBody, lastCT, out.Signature)
 		}
 	}
 
@@ -428,7 +441,7 @@ func TestExecuteSNAPSymmetricEmptyBodyAndErrors(t *testing.T) {
 			},
 		},
 		{
-			name: "asymmetric not yet implemented",
+			name: "asymmetric with invalid private key",
 			req: map[string]any{
 				"method": "POST",
 				"url":    target.URL + "/asym",
@@ -715,5 +728,164 @@ func TestExecuteSNAPHistorySecretsAndBackupRestore(t *testing.T) {
 	}
 }
 
+func TestExportCodeSNAP(t *testing.T) {
+	const (
+		clientIDVal     = "secret-merchant-client-id"
+		privateKeyVal   = "secret-pkcs8-private-key-material"
+		clientSecretVal = "secret-hmac-client-secret"
+		accessTokenVal  = "secret-bearer-access-token"
+	)
 
+	ts, c := newTestServer(t, "")
 
+	var env store.Environment
+	if code := call(t, c, "POST", ts.URL+"/api/environments", map[string]any{
+		"name": "snap-export",
+		"variables": []map[string]any{
+			{"key": "base", "value": "https://bank.example.com", "secret": false},
+			{"key": "partnerId", "value": "partner-99", "secret": false},
+			{"key": "snapOffset", "value": "-05:00", "secret": false},
+			{"key": "clientId", "value": clientIDVal, "secret": true},
+			{"key": "privateKey", "value": privateKeyVal, "secret": true},
+			{"key": "clientSecret", "value": clientSecretVal, "secret": true},
+			{"key": "accessToken", "value": accessTokenVal, "secret": true},
+		},
+	}, &env); code != 201 {
+		t.Fatalf("create env = %d", code)
+	}
+	if code := call(t, c, "PUT", ts.URL+"/api/environments/active", map[string]any{"id": env.ID}, nil); code != 200 {
+		t.Fatalf("set active env = %d", code)
+	}
+
+	cases := []struct {
+		name         string
+		request      map[string]any
+		wantSubstrs  []string
+		unwantedStrs []string
+	}{
+		{
+			name: "asymmetric",
+			request: map[string]any{
+				"method": "POST",
+				"url":    "{{base}}/v1.0/access-token/b2b",
+				"headers": []map[string]any{
+					{"key": "X-PARTNER-ID", "value": "{{partnerId}}", "enabled": true},
+					{"key": "x-timestamp", "value": "stale-ts", "enabled": true},
+					{"key": "X-Client-Key", "value": "stale-ck", "enabled": true},
+					{"key": "X-Signature", "value": "stale-sig", "enabled": true},
+				},
+				"auth": map[string]any{
+					"type":       model.AuthSNAP,
+					"mode":       model.SNAPModeAsymmetric,
+					"clientId":   "{{clientId}}",
+					"privateKey": "{{privateKey}}",
+				},
+				"body": map[string]any{"mode": "json", "raw": `{"grantType":"client_credentials"}`},
+			},
+			wantSubstrs: []string{
+				"https://bank.example.com/v1.0/access-token/b2b",
+				"partner-99",
+				"X-TIMESTAMP",
+				"<YYYY-MM-DDTHH:mm:ss+07:00>",
+				"X-CLIENT-KEY",
+				"<client-id>",
+				"X-SIGNATURE",
+				"<snap-signature>",
+			},
+			unwantedStrs: []string{
+				clientIDVal,
+				privateKeyVal,
+				clientSecretVal,
+				accessTokenVal,
+				"stale-ts",
+				"stale-ck",
+				"stale-sig",
+				"Authorization",
+			},
+		},
+		{
+			name: "symmetric",
+			request: map[string]any{
+				"method": "POST",
+				"url":    "{{base}}/v1.0/transfer-va/payment",
+				"headers": []map[string]any{
+					{"key": "X-PARTNER-ID", "value": "{{partnerId}}", "enabled": true},
+					{"key": "X-Timestamp", "value": "stale-ts", "enabled": true},
+					{"key": "Authorization", "value": "Bearer stale-token", "enabled": true},
+					{"key": "X-Signature", "value": "stale-sig", "enabled": true},
+				},
+				"auth": map[string]any{
+					"type":            model.AuthSNAP,
+					"mode":            model.SNAPModeSymmetric,
+					"clientSecret":    "{{clientSecret}}",
+					"accessToken":     "{{accessToken}}",
+					"timestampOffset": "{{snapOffset}}",
+				},
+				"body": map[string]any{"mode": "json", "raw": `{"amount":"10000.00"}`},
+			},
+			wantSubstrs: []string{
+				"https://bank.example.com/v1.0/transfer-va/payment",
+				"partner-99",
+				"X-TIMESTAMP",
+				"<YYYY-MM-DDTHH:mm:ss-05:00>",
+				"Authorization",
+				"Bearer <access-token>",
+				"X-SIGNATURE",
+				"<snap-signature>",
+			},
+			unwantedStrs: []string{
+				clientIDVal,
+				privateKeyVal,
+				clientSecretVal,
+				accessTokenVal,
+				"stale-ts",
+				"stale-token",
+				"stale-sig",
+				"X-CLIENT-KEY",
+			},
+		},
+	}
+
+	formats := []struct {
+		id          string
+		wantComment string
+	}{
+		{id: "curl", wantComment: "# SNAP headers are computed by ReqBox SNAP auth and expire after about 120 s."},
+		{id: "http", wantComment: "# SNAP headers are computed by ReqBox SNAP auth and expire after about 120 s."},
+		{id: "python", wantComment: "# SNAP headers are computed by ReqBox SNAP auth and expire after about 120 s."},
+		{id: "fetch", wantComment: "// SNAP headers are computed by ReqBox SNAP auth and expire after about 120 s."},
+	}
+
+	for _, tc := range cases {
+		for _, f := range formats {
+			t.Run(tc.name+"/"+f.id, func(t *testing.T) {
+				var out map[string]string
+				if code := call(t, c, "POST", ts.URL+"/api/export/code", map[string]any{
+					"format":  f.id,
+					"name":    "SNAP Export",
+					"resolve": true,
+					"request": tc.request,
+				}, &out); code != 200 {
+					t.Fatalf("POST /api/export/code = %d %+v", code, out)
+				}
+				if out["format"] != f.id {
+					t.Errorf("format = %q, want %q", out["format"], f.id)
+				}
+				code := out["code"]
+				if !strings.Contains(code, f.wantComment) {
+					t.Errorf("missing SNAP expiry comment %q:\n%s", f.wantComment, code)
+				}
+				for _, want := range tc.wantSubstrs {
+					if !strings.Contains(code, want) {
+						t.Errorf("missing %q:\n%s", want, code)
+					}
+				}
+				for _, unwanted := range tc.unwantedStrs {
+					if strings.Contains(code, unwanted) {
+						t.Errorf("leaked or retained unwanted %q:\n%s", unwanted, code)
+					}
+				}
+			})
+		}
+	}
+}
