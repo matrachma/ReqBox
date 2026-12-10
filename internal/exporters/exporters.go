@@ -77,6 +77,47 @@ func exportURL(spec model.RequestSpec) string {
 	return u
 }
 
+const snapExportComment = "SNAP headers are computed by ReqBox SNAP auth and expire after about 120 s."
+
+var snapOffsetRe = regexp.MustCompile(`^[+-](?:[01]\d|2[0-3]):[0-5]\d$`)
+
+func snapPlaceholderHeaders(auth model.Auth) []header {
+	offset := strings.TrimSpace(auth.TimestampOffset)
+	if !snapOffsetRe.MatchString(offset) {
+		offset = model.DefaultSNAPTimestampOffset
+	}
+	tsPlaceholder := "<YYYY-MM-DDTHH:mm:ss" + offset + ">"
+	if strings.EqualFold(strings.TrimSpace(auth.Mode), model.SNAPModeAsymmetric) {
+		return []header{
+			{key: "X-TIMESTAMP", value: tsPlaceholder},
+			{key: "X-CLIENT-KEY", value: "<client-id>"},
+			{key: "X-SIGNATURE", value: "<snap-signature>"},
+		}
+	}
+	return []header{
+		{key: "X-TIMESTAMP", value: tsPlaceholder},
+		{key: "Authorization", value: "Bearer <access-token>"},
+		{key: "X-SIGNATURE", value: "<snap-signature>"},
+	}
+}
+
+func stripOverriddenHeaders(hs []header, overrides []header) []header {
+	out := make([]header, 0, len(hs))
+	for _, h := range hs {
+		overridden := false
+		for _, ov := range overrides {
+			if strings.EqualFold(h.key, ov.key) {
+				overridden = true
+				break
+			}
+		}
+		if !overridden {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 type header struct{ key, value string }
 
 // exportHeaders returns enabled headers plus auth (except basic, which each
@@ -105,6 +146,10 @@ func exportHeaders(spec model.RequestSpec, includeContentType bool) []header {
 		if spec.Auth.In != "query" && spec.Auth.Key != "" {
 			hs = append(hs, header{spec.Auth.Key, spec.Auth.Value})
 		}
+	case model.AuthSNAP:
+		snapHeaders := snapPlaceholderHeaders(spec.Auth)
+		hs = stripOverriddenHeaders(hs, snapHeaders)
+		hs = append(hs, snapHeaders...)
 	}
 	if includeContentType && !has("Content-Type") {
 		switch spec.Body.Mode {
@@ -231,7 +276,11 @@ func CurlWithProxy(spec model.RequestSpec, proxy *Proxy) string {
 			}
 		}
 	}
-	return strings.Join(parts, " \\\n  ")
+	cmd := strings.Join(parts, " \\\n  ")
+	if spec.Auth.Type == model.AuthSNAP {
+		return "# " + snapExportComment + "\n" + cmd
+	}
+	return cmd
 }
 
 // --- JetBrains .http ---
@@ -251,6 +300,9 @@ func HTTPFile(name string, spec model.RequestSpec) string {
 	}
 	if spec.Options.TimeoutMs > 0 && spec.Options.TimeoutMs != 30000 {
 		fmt.Fprintf(&b, "# @timeout %d\n", (spec.Options.TimeoutMs+999)/1000)
+	}
+	if spec.Auth.Type == model.AuthSNAP {
+		b.WriteString("# " + snapExportComment + "\n")
 	}
 	b.WriteString(spec.Method + " " + exportURL(spec) + "\n")
 	for _, h := range exportHeaders(spec, true) {
@@ -301,7 +353,11 @@ func Python(spec model.RequestSpec) string {
 	hs := exportHeaders(spec, spec.Body.Mode != model.BodyJSON)
 	args := []string{quote(spec.Method), "url"}
 	if len(hs) > 0 {
-		b.WriteString("\nheaders = {\n")
+		b.WriteString("\n")
+		if spec.Auth.Type == model.AuthSNAP {
+			b.WriteString("# " + snapExportComment + "\n")
+		}
+		b.WriteString("headers = {\n")
 		for _, h := range hs {
 			b.WriteString("    " + quote(h.key) + ": " + quote(h.value) + ",\n")
 		}
@@ -380,6 +436,9 @@ func Python(spec model.RequestSpec) string {
 func Fetch(spec model.RequestSpec) string {
 	var b strings.Builder
 	var pre []string
+	if spec.Auth.Type == model.AuthSNAP {
+		pre = append(pre, "// "+snapExportComment)
+	}
 	var opts []string
 	opts = append(opts, "method: "+quote(spec.Method))
 
