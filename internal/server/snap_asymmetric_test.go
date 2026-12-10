@@ -432,6 +432,7 @@ func TestExecuteSNAPAsymmetricKeyFormatsAndErrors(t *testing.T) {
 		msgECKey       = "invalid SNAP private key: must be RSA, got an EC key"
 		msgEd25519Key  = "invalid SNAP private key: must be RSA, got an Ed25519 key"
 		msgX25519Key   = "invalid SNAP private key: must be RSA, got an X25519 key"
+		msgEncrypted   = "invalid SNAP private key: encrypted keys are not supported; decrypt it first (openssl pkcs8 -topk8 -nocrypt -in key.pem)"
 	)
 	errCases := []struct {
 		name        string
@@ -452,6 +453,12 @@ func TestExecuteSNAPAsymmetricKeyFormatsAndErrors(t *testing.T) {
 		{name: "RSA public key (PKIX)", key: testRSAPubPEM, wantExact: msgPublicKey},
 		{name: "RSA public key (PKCS#1)", key: pkcs1PublicPEM(t, testRSAPubPEM), wantExact: msgPublicKey},
 		{name: "X25519 PKCS#8 key", key: x25519PKCS8PEM(t), wantExact: msgX25519Key},
+		{name: "legacy encrypted PEM", key: testEncryptedLegacyPEM, wantExact: msgEncrypted},
+		{name: "legacy encrypted PEM, one line", key: strings.Join(strings.Fields(testEncryptedLegacyPEM), " "), wantExact: msgEncrypted},
+		{name: "PKCS#8 encrypted PEM", key: testEncryptedPKCS8PEM, wantExact: msgEncrypted},
+		{name: "PKCS#8 encrypted PEM, one line", key: strings.ReplaceAll(testEncryptedPKCS8PEM, "\n", ""), wantExact: msgEncrypted},
+		{name: "PKCS#8 encrypted, bare base64", key: pemBody(testEncryptedPKCS8PEM), wantExact: msgEncrypted},
+		{name: "legacy encrypted EC PEM", key: testEncryptedLegacyECPEM, wantExact: msgECKey},
 		{name: "invalid timestamp offset Z", key: testRSAPKCS8PEM, offset: "Z", wantContain: "offset"},
 	}
 
@@ -781,3 +788,63 @@ func x25519PKCS8PEM(t *testing.T) string {
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }
+
+// Encrypted RSA test keys (passphrase "test"), generated with:
+//
+//	openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out k.pem
+//	openssl rsa -in k.pem -traditional -aes128 -passout pass:test   # legacy
+//	openssl pkcs8 -topk8 -in k.pem -v2 aes-256-cbc -passout pass:test # PKCS#8
+const testEncryptedLegacyPEM = `-----BEGIN RSA PRIVATE KEY-----
+Proc-Type: 4,ENCRYPTED
+DEK-Info: AES-128-CBC,05A03DF8FD2EC2DAE31491D6123406F8
+
+Oao0zxnLRbpV7cwoE94hBXgg5aODNs19rWC2ZvZw5MBPQIZORUKN0UUkO5JUZmpU
+l9hPqcxE6/UtakRPfJecekePjRson4ZFuBusdCawxBoGlaSdP4ZsXYM07wCBgdk8
+i9I87kSrQmtuRK29r4+a1SW0CopARlImvcmrz53SXflRydDKf22OOoU5DQlQmUL0
+115C3DjR/SMkm6vsyUgxkAfq0KXQnNfv7SWK3LUL1QkCDHX74AsXMigqKE9Zkiaf
+Bpo/Kr96PQ3psTaoaDV+glCam0P0zo0uWRh8rSqCiLW6MxB0GToMpBSGa9WVocpv
+Cj696X5jQ/TuJ83mXajXo/hlInETytCPhvWDCjKerN7XEc9q4n3ACKyfMqDllmRY
+OCbFB4Pl9AcJgMdlEtUDB+t4w1P4Dp5n8YjmEEivpfI26Sk/f/SlXlMbV4f/dV4r
+yyRLOhWlh3JJqGZ02uz/pxAwuvtgNjGorw8eEqprwBsclfedxwwlWtSVal9tt29G
+iFBz/wijyeR3F13uwRPig2AxuDodAJzy5iYH3XkKTpXkoTdV12QBERNKu0ZHd7sv
+mfYv4tpC1WzKMMTLxMAZO74ru61B5ZPq5+LFeqMb2tr5R+kopD9l4aTO7pQfmbMv
+YAfNpLmcH/IHJsCrPfLp2aeNDzop+zq5apErxrL1/13qv2/NAMwbaE/Nd+/WtaEZ
+5sYPeeO3EYwo04Lfhxc3DDudjKJytZ+Vdlyx0hYqAhhLbEasiXKrfyco2zSN4yDC
+UHnQ0ELEnvMPhT2Vxezry1Tl1uclfzmfkS9e1A5ag+cHrK+GyR4gY2DPOxwsrWxg
+-----END RSA PRIVATE KEY-----`
+
+// openssl ecparam -name prime256v1 -genkey -noout | openssl ec -aes128 -passout pass:test
+const testEncryptedLegacyECPEM = `-----BEGIN EC PRIVATE KEY-----
+Proc-Type: 4,ENCRYPTED
+DEK-Info: AES-128-CBC,624D366A57C154C0A1BFD85938B12A60
+
+mVieMf4q4tzS8jogTwX0nj/K5BYCUmAOOZyx0tzTDQy/Cg3A8/ValQYnj8lHsl0l
+U7B1yGqtPgrlbmTxTP9Au0QGfLfgTVvMCe+vNOq6Pc3tSuVvaMr874WBDr02IWtu
+8oDgVbjizClRa4TNtTGHQQqgRCQt/YN20cyfNGRquj8=
+-----END EC PRIVATE KEY-----`
+
+// pemBody returns a PEM key's base64 body on one line, without its BEGIN/END
+// lines: the "bare base64" form users copy out of vaults and env files.
+func pemBody(pemText string) string {
+	lines := strings.Split(strings.TrimSpace(pemText), "\n")
+	return strings.Join(lines[1:len(lines)-1], "")
+}
+
+const testEncryptedPKCS8PEM = `-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIIC3TBXBgkqhkiG9w0BBQ0wSjApBgkqhkiG9w0BBQwwHAQIeutcWn19wRYCAggA
+MAwGCCqGSIb3DQIJBQAwHQYJYIZIAWUDBAEqBBDsbcaVQfdzedH5DlLahVpFBIIC
+gNEiudXNhTT1RnYcSCl7173MpVlTZLXUtC42ayYC7m6w6wDfiZ46UVcm4vrmxDjQ
+kc0dhEUYUFO3W7bz+GBigcXVauOcoPki4rdmOn1p5s0buOijt1XWTMtbpvAQeXEc
+WzixGmM0FJEwg2LsGcLtK7DBxmtmnMMGfn+fZDr4KQjb4zszz8m0hBhivYPUcWf2
+P2eEbpF1C7D1XcEyBN7e4skOePN3VIgWoHzhKyzN1yX3ZStz2VlCUggq343/q5NW
+b+sCyX3wNkTbrzmGzwvhfx9DEo7yWKuFTVJbqwtFcDjZUpWvKUSlT1/p4sr2W5xd
+RRPm9j2UKML569WOxdaw6AWUWotLodjwEC4V2ezrq2fy2K/bPscx3BVAmI10HWxS
+O6xHkUf/QetBVyMY7+I2yjHA43djzUMeMldbwSOY7m7JEN7TjTTWkUr5659MK+Qc
+mrYSufyd3515+NYAuCdgMlKWMpOUyg9vg72wmSjy2H2uKsozkk2fCtVpt1dTXQ53
+kr40ahCPhcW0VTlzQBLEKAjFGJfgv4XEOr2j5nxwAGdHizrYEqlEzT/jP4vIjnAA
+pLU99CzKQVQcBXpoF2Mnbiwye4Jtlt+75qvpyP5ZVB2oGVMT4hMBRzIsDhlgxSiz
+ue0GvgvnKPFhrWCc7gVU19kLMycTy3yL5W6KIywypAlNrFKjqIgyVY47YiaGxTGK
+55dSmgu5qlpARERxBzrAN9brxWedeoAsMK/eq5mG8af+xfwPsbadn3nUVHFNjfsJ
+18p238L1eUasBrG3UhkChVZ7tfyTmy7cBCZaPvAKY8rqnqMqUJ+uf1mSUTS7BNmh
+INkHtlz6eA1L5v0xWavvyBE=
+-----END ENCRYPTED PRIVATE KEY-----`
