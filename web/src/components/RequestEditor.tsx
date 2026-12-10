@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Code2, Eye, EyeOff, FilePlus2, Paperclip, Plus, Save, Trash2, Wand2 } from 'lucide-react'
 import type { Auth, BodyMode, Extraction, MultipartField, RequestSpec } from '../types'
 import { setQuery } from '../lib/url'
-import { describeRequestProxy, inheritProxyLabel } from '../lib/spec'
+import { describeRequestProxy, inheritProxyLabel, normalizeSnapAuth } from '../lib/spec'
 import { tryParseJSON } from '../lib/format'
 import { appendSnapTemplateHeaders, isOverriddenBySnap } from '../lib/snap'
 import { isDirty, useApp } from '../store'
@@ -157,12 +157,7 @@ function AuthTab() {
       update((s) => ({
         ...s,
         headers: s.auth.type === 'snap' ? s.headers : appendSnapTemplateHeaders(s.headers),
-        auth: {
-          ...s.auth,
-          type,
-          mode: s.auth.mode?.trim() ? s.auth.mode : 'symmetric',
-          timestampOffset: s.auth.timestampOffset?.trim() ? s.auth.timestampOffset : '+07:00',
-        },
+        auth: normalizeSnapAuth(s.auth),
       }))
     } else {
       set({ type })

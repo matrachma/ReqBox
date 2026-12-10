@@ -52,26 +52,73 @@ func Sign(spec model.RequestSpec, now time.Time, urlPath string) (model.RequestS
 	}
 }
 
-func formatTimestamp(now time.Time, offset string) (string, error) {
+// NormalizeMode returns model.SNAPModeAsymmetric when mode matches
+// "asymmetric" (case-insensitive, trimmed), and model.SNAPModeSymmetric otherwise.
+func NormalizeMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), model.SNAPModeAsymmetric) {
+		return model.SNAPModeAsymmetric
+	}
+	return model.SNAPModeSymmetric
+}
+
+// ValidateOffset trims offset, defaults empty values to
+// model.DefaultSNAPTimestampOffset, and validates ±HH:MM (00-23 / 00-59).
+func ValidateOffset(offset string) (string, error) {
+	norm, _, _, _, err := parseOffset(offset)
+	return norm, err
+}
+
+func parseOffset(offset string) (string, int, int, int, error) {
 	offset = strings.TrimSpace(offset)
 	if offset == "" {
 		offset = model.DefaultSNAPTimestampOffset
 	}
 	m := offsetRe.FindStringSubmatch(offset)
 	if m == nil {
-		return "", fmt.Errorf("invalid SNAP timestamp offset %q: expected ±HH:MM", offset)
+		return "", 0, 0, 0, fmt.Errorf("invalid SNAP timestamp offset %q: expected ±HH:MM", offset)
 	}
 	hh, err := strconv.Atoi(m[2])
 	if err != nil || hh > 23 {
-		return "", fmt.Errorf("invalid SNAP timestamp offset %q: hours must be 00-23", offset)
+		return "", 0, 0, 0, fmt.Errorf("invalid SNAP timestamp offset %q: hours must be 00-23", offset)
 	}
 	mm, err := strconv.Atoi(m[3])
 	if err != nil || mm > 59 {
-		return "", fmt.Errorf("invalid SNAP timestamp offset %q: minutes must be 00-59", offset)
+		return "", 0, 0, 0, fmt.Errorf("invalid SNAP timestamp offset %q: minutes must be 00-59", offset)
 	}
 	sign := 1
 	if m[1] == "-" {
 		sign = -1
+	}
+	return offset, sign, hh, mm, nil
+}
+
+// PlaceholderHeaders returns the SNAP-owned headers with placeholder values for
+// code export, using ValidateOffset and falling back to
+// model.DefaultSNAPTimestampOffset when templated or invalid.
+func PlaceholderHeaders(auth model.Auth) []model.SignatureHeader {
+	offset, err := ValidateOffset(auth.TimestampOffset)
+	if err != nil {
+		offset = model.DefaultSNAPTimestampOffset
+	}
+	tsPlaceholder := "<YYYY-MM-DDTHH:mm:ss" + offset + ">"
+	if NormalizeMode(auth.Mode) == model.SNAPModeAsymmetric {
+		return []model.SignatureHeader{
+			{Name: "X-TIMESTAMP", Value: tsPlaceholder},
+			{Name: "X-CLIENT-KEY", Value: "<client-id>"},
+			{Name: "X-SIGNATURE", Value: "<snap-signature>"},
+		}
+	}
+	return []model.SignatureHeader{
+		{Name: "X-TIMESTAMP", Value: tsPlaceholder},
+		{Name: "Authorization", Value: "Bearer <access-token>"},
+		{Name: "X-SIGNATURE", Value: "<snap-signature>"},
+	}
+}
+
+func formatTimestamp(now time.Time, offset string) (string, error) {
+	_, sign, hh, mm, err := parseOffset(offset)
+	if err != nil {
+		return "", err
 	}
 	zone := time.FixedZone("", sign*(hh*3600+mm*60))
 	return now.In(zone).Format("2006-01-02T15:04:05-07:00"), nil
@@ -137,7 +184,7 @@ func minifySymmetricBody(spec *model.RequestSpec, method string) (string, error)
 		return minified, nil
 	case model.BodyForm:
 		for _, kv := range spec.Body.Form {
-			if kv.Enabled {
+			if kv.Enabled && kv.Key != "" {
 				return "", errors.New("SNAP symmetric signature does not support form-urlencoded bodies")
 			}
 		}
@@ -145,7 +192,7 @@ func minifySymmetricBody(spec *model.RequestSpec, method string) (string, error)
 		return "", nil
 	case model.BodyMultipart:
 		for _, f := range spec.Body.Multipart {
-			if f.Enabled {
+			if f.Enabled && f.Key != "" {
 				return "", errors.New("SNAP symmetric signature does not support multipart bodies")
 			}
 		}
@@ -156,13 +203,15 @@ func minifySymmetricBody(spec *model.RequestSpec, method string) (string, error)
 	}
 }
 
-func replaceHeaders(existing []model.KV, generated []model.SignatureHeader) []model.KV {
-	out := make([]model.KV, 0, len(existing)+len(generated))
+// StripHeaderOverrides returns a copy of existing without headers whose
+// trimmed name matches any override header name (case-insensitive).
+func StripHeaderOverrides(existing []model.KV, overrides []model.SignatureHeader) []model.KV {
+	out := make([]model.KV, 0, len(existing))
 	for _, h := range existing {
 		name := strings.TrimSpace(h.Key)
 		overridden := false
-		for _, gen := range generated {
-			if strings.EqualFold(name, gen.Name) {
+		for _, ov := range overrides {
+			if strings.EqualFold(name, ov.Name) {
 				overridden = true
 				break
 			}
@@ -171,6 +220,11 @@ func replaceHeaders(existing []model.KV, generated []model.SignatureHeader) []mo
 			out = append(out, h)
 		}
 	}
+	return out
+}
+
+func replaceHeaders(existing []model.KV, generated []model.SignatureHeader) []model.KV {
+	out := StripHeaderOverrides(existing, generated)
 	for _, gen := range generated {
 		out = append(out, model.KV{
 			Key:     gen.Name,

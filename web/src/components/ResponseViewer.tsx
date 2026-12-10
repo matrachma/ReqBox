@@ -449,36 +449,39 @@ export function SignatureView({ sig, embedded = false }: { sig: SignatureTrace; 
         </div>
       </div>
 
-      <div>
-        <div className="mb-1 flex items-center justify-between gap-2">
-          <span className="text-xs font-medium tracking-wide text-muted uppercase">String to sign</span>
-          <CopyButton text={sig.stringToSign} label="Copy string to sign" />
-        </div>
-        <pre className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs break-all whitespace-pre-wrap">{sig.stringToSign}</pre>
-      </div>
+      <TraceField label="String to sign" value={sig.stringToSign} copyLabel="Copy string to sign" />
 
-      {sig.bodyHash && (
-        <div>
-          <div className="mb-1 flex items-center justify-between gap-2">
-            <span className="text-xs font-medium tracking-wide text-muted uppercase">Body hash (SHA-256)</span>
-            <CopyButton text={sig.bodyHash} label="Copy body hash" />
-          </div>
-          <pre className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs break-all whitespace-pre-wrap">{sig.bodyHash}</pre>
-        </div>
-      )}
+      {sig.bodyHash && <TraceField label="Body hash (SHA-256)" value={sig.bodyHash} copyLabel="Copy body hash" />}
 
       {sig.minifiedBody !== undefined && (
-        <div>
-          <div className="mb-1 flex items-center justify-between gap-2">
-            <span className="text-xs font-medium tracking-wide text-muted uppercase">Minified body</span>
-            {sig.minifiedBody !== '' && <CopyButton text={sig.minifiedBody} label="Copy minified body" />}
-          </div>
-          {sig.minifiedBody === '' ? (
-            <div className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs text-muted">(empty body)</div>
-          ) : (
-            <pre className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs break-all whitespace-pre-wrap">{sig.minifiedBody}</pre>
-          )}
-        </div>
+        <TraceField label="Minified body" value={sig.minifiedBody} copyLabel="Copy minified body" emptyText="(empty body)" />
+      )}
+    </div>
+  )
+}
+
+function TraceField({
+  label,
+  value,
+  copyLabel,
+  emptyText,
+}: {
+  label: string
+  value: string
+  copyLabel: string
+  emptyText?: string
+}) {
+  const isEmpty = value === '' && emptyText !== undefined
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <span className="text-xs font-medium tracking-wide text-muted uppercase">{label}</span>
+        {!isEmpty && <CopyButton text={value} label={copyLabel} />}
+      </div>
+      {isEmpty ? (
+        <div className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs text-muted">{emptyText}</div>
+      ) : (
+        <pre className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs break-all whitespace-pre-wrap">{value}</pre>
       )}
     </div>
   )

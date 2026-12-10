@@ -123,7 +123,7 @@ export interface SignatureWarning {
 }
 
 export interface SignatureTrace {
-  mode: string
+  mode: SNAPMode
   timestamp: string
   stringToSign: string
   bodyHash?: string
