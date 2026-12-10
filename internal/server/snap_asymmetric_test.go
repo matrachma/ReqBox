@@ -432,7 +432,7 @@ func TestExecuteSNAPAsymmetricKeyFormatsAndErrors(t *testing.T) {
 		msgECKey       = "invalid SNAP private key: must be RSA, got an EC key"
 		msgEd25519Key  = "invalid SNAP private key: must be RSA, got an Ed25519 key"
 		msgX25519Key   = "invalid SNAP private key: must be RSA, got an X25519 key"
-		msgEncrypted   = "invalid SNAP private key: encrypted keys are not supported; export it unencrypted (e.g. openssl pkcs8 -topk8 -nocrypt)"
+		msgEncrypted   = "invalid SNAP private key: encrypted keys are not supported; decrypt it first (openssl pkcs8 -topk8 -nocrypt -in key.pem)"
 	)
 	errCases := []struct {
 		name        string
@@ -457,6 +457,8 @@ func TestExecuteSNAPAsymmetricKeyFormatsAndErrors(t *testing.T) {
 		{name: "legacy encrypted PEM, one line", key: strings.Join(strings.Fields(testEncryptedLegacyPEM), " "), wantExact: msgEncrypted},
 		{name: "PKCS#8 encrypted PEM", key: testEncryptedPKCS8PEM, wantExact: msgEncrypted},
 		{name: "PKCS#8 encrypted PEM, one line", key: strings.ReplaceAll(testEncryptedPKCS8PEM, "\n", ""), wantExact: msgEncrypted},
+		{name: "PKCS#8 encrypted, bare base64", key: pemBody(testEncryptedPKCS8PEM), wantExact: msgEncrypted},
+		{name: "legacy encrypted EC PEM", key: testEncryptedLegacyECPEM, wantExact: msgECKey},
 		{name: "invalid timestamp offset Z", key: testRSAPKCS8PEM, offset: "Z", wantContain: "offset"},
 	}
 
@@ -810,6 +812,23 @@ YAfNpLmcH/IHJsCrPfLp2aeNDzop+zq5apErxrL1/13qv2/NAMwbaE/Nd+/WtaEZ
 5sYPeeO3EYwo04Lfhxc3DDudjKJytZ+Vdlyx0hYqAhhLbEasiXKrfyco2zSN4yDC
 UHnQ0ELEnvMPhT2Vxezry1Tl1uclfzmfkS9e1A5ag+cHrK+GyR4gY2DPOxwsrWxg
 -----END RSA PRIVATE KEY-----`
+
+// openssl ecparam -name prime256v1 -genkey -noout | openssl ec -aes128 -passout pass:test
+const testEncryptedLegacyECPEM = `-----BEGIN EC PRIVATE KEY-----
+Proc-Type: 4,ENCRYPTED
+DEK-Info: AES-128-CBC,624D366A57C154C0A1BFD85938B12A60
+
+mVieMf4q4tzS8jogTwX0nj/K5BYCUmAOOZyx0tzTDQy/Cg3A8/ValQYnj8lHsl0l
+U7B1yGqtPgrlbmTxTP9Au0QGfLfgTVvMCe+vNOq6Pc3tSuVvaMr874WBDr02IWtu
+8oDgVbjizClRa4TNtTGHQQqgRCQt/YN20cyfNGRquj8=
+-----END EC PRIVATE KEY-----`
+
+// pemBody returns a PEM key's base64 body on one line, without its BEGIN/END
+// lines: the "bare base64" form users copy out of vaults and env files.
+func pemBody(pemText string) string {
+	lines := strings.Split(strings.TrimSpace(pemText), "\n")
+	return strings.Join(lines[1:len(lines)-1], "")
+}
 
 const testEncryptedPKCS8PEM = `-----BEGIN ENCRYPTED PRIVATE KEY-----
 MIIC3TBXBgkqhkiG9w0BBQ0wSjApBgkqhkiG9w0BBQwwHAQIeutcWn19wRYCAggA

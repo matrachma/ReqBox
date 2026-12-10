@@ -255,7 +255,7 @@ function AuthTab() {
                   placeholder="{{privateKey}}"
                 />
                 <p className="mt-1 text-xs text-muted">
-                  Store in a secret environment variable, e.g. <span className="mono text-fg">{'{{privateKey}}'}</span>. Accepts bare base64, PEM PKCS#8, or PEM PKCS#1 (whitespace and header lines are stripped).
+                  Store in a secret environment variable, e.g. <span className="mono text-fg">{'{{privateKey}}'}</span>. Accepts an unencrypted RSA key as bare base64, PEM PKCS#8, or PEM PKCS#1 (whitespace and header lines are stripped).
                 </p>
               </div>
             </>

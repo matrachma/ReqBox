@@ -9,6 +9,8 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -23,7 +25,10 @@ var (
 	// encryptedKeyRe matches encrypted PEM keys, even when pasted on one line:
 	// PKCS#8 "ENCRYPTED PRIVATE KEY" boundaries and legacy "Proc-Type: 4,ENCRYPTED" headers.
 	encryptedKeyRe = regexp.MustCompile(`-{5}BEGIN ENCRYPTED PRIVATE KEY-{5}|Proc-Type:\s*4,\s*ENCRYPTED`)
-	whitespaceRe   = regexp.MustCompile(`\s+`)
+	// ecPEMBoundaryRe spots a SEC1 EC key by its PEM label, which is readable
+	// even when the body is encrypted.
+	ecPEMBoundaryRe = regexp.MustCompile(`-{5}BEGIN EC PRIVATE KEY-{5}`)
+	whitespaceRe    = regexp.MustCompile(`\s+`)
 )
 
 func signAsymmetric(spec model.RequestSpec, ts string) (model.RequestSpec, *model.SignatureTrace, error) {
@@ -65,7 +70,7 @@ var (
 	errKeyNotDecoded  = errors.New("invalid SNAP private key: not valid base64 or PEM")
 	errKeyWrongFormat = errors.New("invalid SNAP private key: expected an RSA key in PKCS#8 or PKCS#1 (PEM or bare base64)")
 	errKeyIsPublic    = errors.New("invalid SNAP private key: this is a public key; paste the RSA private key")
-	errKeyEncrypted   = errors.New("invalid SNAP private key: encrypted keys are not supported; export it unencrypted (e.g. openssl pkcs8 -topk8 -nocrypt)")
+	errKeyEncrypted   = errors.New("invalid SNAP private key: encrypted keys are not supported; decrypt it first (openssl pkcs8 -topk8 -nocrypt -in key.pem)")
 )
 
 func errKeyNotRSA(kind string) error {
@@ -73,6 +78,11 @@ func errKeyNotRSA(kind string) error {
 }
 
 func parseRSAPrivateKey(raw string) (*rsa.PrivateKey, error) {
+	// Report a wrong key type before encryption, so the user isn't asked to
+	// decrypt a key that would be rejected anyway.
+	if ecPEMBoundaryRe.MatchString(raw) && encryptedKeyRe.MatchString(raw) {
+		return nil, errKeyNotRSA("EC")
+	}
 	if encryptedKeyRe.MatchString(raw) {
 		return nil, errKeyEncrypted
 	}
@@ -106,7 +116,36 @@ func parseRSAPrivateKey(raw string) (*rsa.PrivateKey, error) {
 	if _, err := x509.ParsePKCS1PublicKey(der); err == nil {
 		return nil, errKeyIsPublic
 	}
+	if isEncryptedPKCS8(der) {
+		return nil, errKeyEncrypted
+	}
 	return nil, errKeyWrongFormat
+}
+
+// Password-based encryption schemes that wrap a PKCS#8 key: the PKCS#5 arc
+// (PBES2 and the older PBES1 algorithms) and the PKCS#12 PBE algorithms.
+var (
+	oidPKCS5PBE  = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5}
+	oidPKCS12PBE = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1}
+)
+
+// isEncryptedPKCS8 reports whether der is a PKCS#8 EncryptedPrivateKeyInfo,
+// which is what a bare-base64 encrypted key decodes to (no PEM label to match).
+func isEncryptedPKCS8(der []byte) bool {
+	var info struct {
+		Algo          pkix.AlgorithmIdentifier
+		EncryptedData []byte
+	}
+	rest, err := asn1.Unmarshal(der, &info)
+	if err != nil || len(rest) != 0 || len(info.EncryptedData) == 0 {
+		return false
+	}
+	oid := info.Algo.Algorithm
+	return hasOIDPrefix(oid, oidPKCS5PBE) || hasOIDPrefix(oid, oidPKCS12PBE)
+}
+
+func hasOIDPrefix(oid, prefix asn1.ObjectIdentifier) bool {
+	return len(oid) == len(prefix)+1 && asn1.ObjectIdentifier(oid[:len(prefix)]).Equal(prefix)
 }
 
 // keyKind names a non-RSA private key type for errKeyNotRSA.
