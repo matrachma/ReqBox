@@ -24,11 +24,36 @@ type Server struct {
 	executors *executor.Registry
 	auth      *pinAuth
 	mux       *http.ServeMux
+	now       func() time.Time
+}
+
+// Option configures optional Server dependencies.
+type Option func(*Server)
+
+// WithClock overrides the clock used for request execution and variable resolution.
+func WithClock(fn func() time.Time) Option {
+	return func(s *Server) {
+		if fn != nil {
+			s.now = fn
+		}
+	}
+}
+
+func (s *Server) clock() func() time.Time {
+	if s.now != nil {
+		return s.now
+	}
+	return time.Now
 }
 
 // New builds the HTTP handler.
-func New(cfg config.Config, st *store.Store, reg *executor.Registry, assets fs.FS, built bool) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, executors: reg, mux: http.NewServeMux()}
+func New(cfg config.Config, st *store.Store, reg *executor.Registry, assets fs.FS, built bool, opts ...Option) (*Server, error) {
+	s := &Server{cfg: cfg, store: st, executors: reg, mux: http.NewServeMux(), now: time.Now}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
 	auth, err := newPinAuth(cfg.PIN, st)
 	if err != nil {
 		return nil, err
