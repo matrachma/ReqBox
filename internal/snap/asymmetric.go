@@ -55,52 +55,66 @@ func signAsymmetric(spec model.RequestSpec, ts string) (model.RequestSpec, *mode
 	return signed, trace, nil
 }
 
+// Private key errors are shown to users on small screens, so they say what to
+// fix and never include parser internals.
+var (
+	errKeyEmpty       = errors.New("invalid SNAP private key: it is empty")
+	errKeyNotDecoded  = errors.New("invalid SNAP private key: not valid base64 or PEM")
+	errKeyWrongFormat = errors.New("invalid SNAP private key: expected an RSA key in PKCS#8 or PKCS#1 (PEM or bare base64)")
+	errKeyIsPublic    = errors.New("invalid SNAP private key: this is a public key; paste the RSA private key")
+)
+
+func errKeyNotRSA(kind string) error {
+	return fmt.Errorf("invalid SNAP private key: must be RSA, got an %s key", kind)
+}
+
 func parseRSAPrivateKey(raw string) (*rsa.PrivateKey, error) {
 	cleaned := pemBoundaryRe.ReplaceAllString(raw, "")
 	cleaned = whitespaceRe.ReplaceAllString(cleaned, "")
 	if cleaned == "" {
-		return nil, errors.New("SNAP asymmetric private key is empty")
+		return nil, errKeyEmpty
 	}
 
 	der, err := base64.StdEncoding.DecodeString(cleaned)
 	if err != nil {
-		return nil, fmt.Errorf("invalid SNAP asymmetric private key base64: %w", err)
+		return nil, errKeyNotDecoded
 	}
 
-	parsed, pkcs8Err := x509.ParsePKCS8PrivateKey(der)
-	if pkcs8Err == nil {
+	if parsed, err := x509.ParsePKCS8PrivateKey(der); err == nil {
 		rsaKey, ok := parsed.(*rsa.PrivateKey)
 		if !ok {
-			return nil, fmt.Errorf("SNAP asymmetric private key must be RSA (got %s)", describeKeyType(parsed))
+			return nil, errKeyNotRSA(keyKind(parsed))
 		}
 		return rsaKey, nil
 	}
-
-	if rsaKey, pkcs1Err := x509.ParsePKCS1PrivateKey(der); pkcs1Err == nil {
+	if rsaKey, err := x509.ParsePKCS1PrivateKey(der); err == nil {
 		return rsaKey, nil
 	}
-
-	if _, ecErr := x509.ParseECPrivateKey(der); ecErr == nil {
-		return nil, errors.New("SNAP asymmetric private key must be RSA (got EC private key)")
+	if _, err := x509.ParseECPrivateKey(der); err == nil {
+		return nil, errKeyNotRSA("EC")
 	}
-
-	if _, pubErr := x509.ParsePKIXPublicKey(der); pubErr == nil {
-		return nil, errors.New("SNAP asymmetric key is a public key; expected PKCS#8 or PKCS#1 RSA private key")
+	if _, err := x509.ParsePKIXPublicKey(der); err == nil {
+		return nil, errKeyIsPublic
 	}
-	if _, pubErr := x509.ParsePKCS1PublicKey(der); pubErr == nil {
-		return nil, errors.New("SNAP asymmetric key is a public key; expected PKCS#8 or PKCS#1 RSA private key")
+	if _, err := x509.ParsePKCS1PublicKey(der); err == nil {
+		return nil, errKeyIsPublic
 	}
-
-	return nil, fmt.Errorf("invalid SNAP asymmetric private key (expected PKCS#8 or PKCS#1 RSA private key): %w", pkcs8Err)
+	return nil, errKeyWrongFormat
 }
 
-func describeKeyType(k any) string {
-	switch k.(type) {
-	case *ecdsa.PrivateKey, *ecdh.PrivateKey:
-		return "EC private key"
+// keyKind names a non-RSA private key type for errKeyNotRSA.
+func keyKind(k any) string {
+	switch k := k.(type) {
+	case *ecdh.PrivateKey:
+		if k.Curve() == ecdh.X25519() {
+			return "X25519"
+		}
+		return "EC"
+	case *ecdsa.PrivateKey:
+		return "EC"
 	case ed25519.PrivateKey:
-		return "Ed25519 private key"
+		return "Ed25519"
 	default:
-		return fmt.Sprintf("%T", k)
+		return "unsupported"
 	}
 }
