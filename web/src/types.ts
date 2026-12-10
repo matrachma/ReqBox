@@ -212,6 +212,7 @@ export interface HistorySummary {
 export interface HistoryEntry extends HistorySummary {
   request: RequestSpec
   response: ExecResponse | null
+  signature?: SignatureTrace
 }
 
 export interface ImportResult {

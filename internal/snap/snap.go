@@ -113,6 +113,7 @@ func signSymmetric(spec model.RequestSpec, ts, urlPath string) (model.RequestSpe
 		BodyHash:         bodyHash,
 		MinifiedBody:     &minifiedCopy,
 		GeneratedHeaders: genHeaders,
+		Warnings:         detectForbiddenWarnings(minified),
 	}
 	return signed, trace, nil
 }

@@ -241,9 +241,10 @@ export const useApp = create<AppState>()(
               unresolved: [],
               extracted: [],
               historyId: h.id,
+              signature: h.signature,
             },
             view: 'request',
-            mobilePane: response || h.error ? 'response' : 'request',
+            mobilePane: response || h.error || h.signature ? 'response' : 'request',
           })
         } catch (e) {
           get().toast(errMsg(e), 'error')

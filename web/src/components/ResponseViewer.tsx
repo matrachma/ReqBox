@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Check, Copy, Download, Loader2, Radio, Search, Variable, X } from 'lucide-react'
-import type { ExecResponse, ExecuteResult } from '../types'
+import type { ExecResponse, ExecuteResult, SignatureTrace } from '../types'
 import {
   base64ToBytes,
   bodyKind,
@@ -19,7 +19,7 @@ import JsonTree, { filterJson } from './JsonTree'
 import Code from './LazyCode'
 import { cx, Empty, Tabs } from './ui'
 
-type Tab = 'body' | 'headers' | 'timing' | 'vars'
+type Tab = 'body' | 'headers' | 'timing' | 'vars' | 'signature'
 type Mode = 'pretty' | 'tree' | 'raw' | 'preview'
 
 export default function ResponseViewer() {
@@ -42,25 +42,33 @@ export default function ResponseViewer() {
   return <ResultView result={result} />
 }
 
-function ResultView({ result }: { result: ExecuteResult }) {
+export function ResultView({ result }: { result: ExecuteResult }) {
   const [tab, setTab] = useState<Tab>('body')
   const r = result.response
   useEffect(() => {
     if (tab === 'vars' && !result.extracted.length) setTab('body')
+    if (tab === 'signature' && !result.signature) setTab('body')
   }, [result, tab])
 
   if (!r)
     return (
-      <div className="p-4">
-        <div className="rounded-xl border border-err-border bg-err-bg p-4">
-          <div className="mb-1 flex items-center gap-2 font-semibold text-err-title">
-            <AlertTriangle size={18} /> Request failed
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className="p-4">
+          <div className="rounded-xl border border-err-border bg-err-bg p-4">
+            <div className="mb-1 flex items-center gap-2 font-semibold text-err-title">
+              <AlertTriangle size={18} /> Request failed
+            </div>
+            <p className="mono text-sm break-words text-err-fg">{result.error}</p>
+            {result.resolvedUrl && <p className="mono mt-3 text-xs break-all text-muted">{result.resolvedUrl}</p>}
+            {result.proxy && <p className="mono mt-1 text-xs text-muted">Proxy: {formatProxyMeta(result.proxy)}</p>}
           </div>
-          <p className="mono text-sm break-words text-err-fg">{result.error}</p>
-          {result.resolvedUrl && <p className="mono mt-3 text-xs break-all text-muted">{result.resolvedUrl}</p>}
-          {result.proxy && <p className="mono mt-1 text-xs text-muted">Proxy: {formatProxyMeta(result.proxy)}</p>}
+          <Unresolved names={result.unresolved} />
         </div>
-        <Unresolved names={result.unresolved} />
+        {result.signature && (
+          <div className="border-t border-line">
+            <SignatureView sig={result.signature} embedded />
+          </div>
+        )}
       </div>
     )
 
@@ -70,6 +78,7 @@ function ResultView({ result }: { result: ExecuteResult }) {
     { id: 'timing', label: 'Timing' },
   ]
   if (result.extracted.length) tabs.push({ id: 'vars', label: 'Variables', badge: result.extracted.filter((x) => x.ok).length })
+  if (result.signature) tabs.push({ id: 'signature', label: 'Signature', badge: result.signature.warnings?.length })
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -81,6 +90,7 @@ function ResultView({ result }: { result: ExecuteResult }) {
         {tab === 'headers' && <HeadersView r={r} />}
         {tab === 'timing' && <TimingView r={r} proxy={result.proxy} />}
         {tab === 'vars' && <VarsView result={result} />}
+        {tab === 'signature' && result.signature && <SignatureView sig={result.signature} />}
       </div>
     </div>
   )
@@ -369,6 +379,107 @@ function VarsView({ result }: { result: ExecuteResult }) {
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+export function SignatureView({ sig, embedded = false }: { sig: SignatureTrace; embedded?: boolean }) {
+  const [curlCopied, setCurlCopied] = useState(false)
+  const warnings = sig.warnings ?? []
+
+  const copyCurl = async () => {
+    if (!sig.signedCurl) return
+    if (await copyText(sig.signedCurl)) {
+      setCurlCopied(true)
+      setTimeout(() => setCurlCopied(false), 1200)
+    }
+  }
+
+  return (
+    <div className={cx('flex flex-col gap-4 p-3', !embedded && 'min-h-0 flex-1 overflow-auto')}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="mono rounded-full border border-line bg-panel-2 px-2.5 py-0.5 text-xs font-medium">{sig.mode}</span>
+          <span className="mono text-xs break-all text-muted">{sig.timestamp}</span>
+        </div>
+        {sig.signedCurl && (
+          <button type="button" className="btn-outline text-xs" onClick={copyCurl}>
+            {curlCopied ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
+            <span>{curlCopied ? 'Copied cURL' : 'Copy as signed cURL'}</span>
+          </button>
+        )}
+      </div>
+
+      {warnings.length > 0 && (
+        <div className="rounded-lg border border-warn-border bg-warn-bg p-3 text-xs text-warn-fg">
+          <div className="mb-2 flex items-center gap-1.5 font-semibold">
+            <AlertTriangle size={14} className="shrink-0 text-warn" />
+            <span>
+              {warnings.length} SNAP payload {warnings.length === 1 ? 'warning' : 'warnings'}
+            </span>
+          </div>
+          <ul className="flex flex-col gap-1.5">
+            {warnings.map((w, i) => (
+              <li key={i} className="flex flex-col gap-0.5">
+                <span className="mono font-medium break-all">{w.path}</span>
+                <span className="break-words opacity-90">{w.message}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium tracking-wide text-muted uppercase">Generated headers</span>
+          {sig.generatedHeaders.length > 0 && (
+            <CopyButton text={sig.generatedHeaders.map((h) => `${h.name}: ${h.value}`).join('\n')} label="Copy generated headers" />
+          )}
+        </div>
+        <div className="divide-y divide-line/60 rounded-lg border border-line bg-panel-2">
+          {sig.generatedHeaders.map((h, i) => (
+            <div key={i} className="flex items-start gap-2 px-3 py-2">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:grid sm:grid-cols-[130px_minmax(0,1fr)] sm:gap-2">
+                <span className="mono text-xs break-all text-syn-key">{h.name}</span>
+                <span className="mono text-xs break-all">{h.value}</span>
+              </div>
+              <CopyButton text={h.value} label={`Copy ${h.name}`} />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium tracking-wide text-muted uppercase">String to sign</span>
+          <CopyButton text={sig.stringToSign} label="Copy string to sign" />
+        </div>
+        <pre className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs break-all whitespace-pre-wrap">{sig.stringToSign}</pre>
+      </div>
+
+      {sig.bodyHash && (
+        <div>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="text-xs font-medium tracking-wide text-muted uppercase">Body hash (SHA-256)</span>
+            <CopyButton text={sig.bodyHash} label="Copy body hash" />
+          </div>
+          <pre className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs break-all whitespace-pre-wrap">{sig.bodyHash}</pre>
+        </div>
+      )}
+
+      {sig.minifiedBody !== undefined && (
+        <div>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="text-xs font-medium tracking-wide text-muted uppercase">Minified body</span>
+            {sig.minifiedBody !== '' && <CopyButton text={sig.minifiedBody} label="Copy minified body" />}
+          </div>
+          {sig.minifiedBody === '' ? (
+            <div className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs text-muted">(empty body)</div>
+          ) : (
+            <pre className="mono rounded-lg border border-line bg-panel-2 p-2.5 text-xs break-all whitespace-pre-wrap">{sig.minifiedBody}</pre>
+          )}
+        </div>
+      )}
     </div>
   )
 }
