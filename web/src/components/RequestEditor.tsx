@@ -4,6 +4,7 @@ import type { Auth, BodyMode, Extraction, MultipartField, RequestSpec } from '..
 import { setQuery } from '../lib/url'
 import { describeRequestProxy, inheritProxyLabel } from '../lib/spec'
 import { tryParseJSON } from '../lib/format'
+import { appendSnapTemplateHeaders, isOverriddenBySnap } from '../lib/snap'
 import { isDirty, useApp } from '../store'
 import KeyValueEditor from './KeyValueEditor'
 import Code from './LazyCode'
@@ -102,6 +103,7 @@ function HeadersTab() {
       keyList="dl-header-names"
       valueList="dl-header-values"
       addLabel="Add header"
+      rowNotice={(h) => (h.enabled && isOverriddenBySnap(h.key, spec.auth) ? 'overridden by SNAP' : null)}
       onChange={(headers) => update((s) => ({ ...s, headers }))}
     />
   )
@@ -152,11 +154,16 @@ function AuthTab() {
   ]
   const selectType = (type: Auth['type']) => {
     if (type === 'snap') {
-      set({
-        type,
-        mode: auth.mode?.trim() ? auth.mode : 'symmetric',
-        timestampOffset: auth.timestampOffset?.trim() ? auth.timestampOffset : '+07:00',
-      })
+      update((s) => ({
+        ...s,
+        headers: s.auth.type === 'snap' ? s.headers : appendSnapTemplateHeaders(s.headers),
+        auth: {
+          ...s.auth,
+          type,
+          mode: s.auth.mode?.trim() ? s.auth.mode : 'symmetric',
+          timestampOffset: s.auth.timestampOffset?.trim() ? s.auth.timestampOffset : '+07:00',
+        },
+      }))
     } else {
       set({ type })
     }

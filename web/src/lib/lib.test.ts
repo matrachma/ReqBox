@@ -4,6 +4,7 @@ import { parseQuery, setQuery } from './url'
 import { describeRequestProxy, formatProxyMeta, inheritProxyLabel, normalizeSpec, syncParamsFromUrl } from './spec'
 import { bodyKind, prettyMarkup } from './format'
 import { applyTheme, parseTheme, resolveTheme, THEME_COLORS } from './theme'
+import { appendSnapTemplateHeaders, isOverriddenBySnap, snapOverriddenHeaders } from './snap'
 
 const doc = {
   access_token: 'abc',
@@ -230,5 +231,80 @@ describe('theme', () => {
     expect(dark.style.colorScheme).toBe('dark')
     expect(dark.themeMetaAttrs.get('content')).toBe(THEME_COLORS.dark)
     expect(dark.schemeMetaAttrs.get('content')).toBe('dark')
+  })
+})
+
+describe('snap headers', () => {
+  it('inserts SNAP template headers into an empty list without mutating input', () => {
+    const input: { key: string; value: string; enabled: boolean }[] = []
+    const out = appendSnapTemplateHeaders(input)
+    expect(out).toEqual([
+      { key: 'Content-Type', value: 'application/json', enabled: true },
+      { key: 'X-PARTNER-ID', value: '{{partnerId}}', enabled: true },
+      { key: 'X-EXTERNAL-ID', value: '{{$randomDigits:20}}', enabled: true },
+    ])
+    expect(out).not.toBe(input)
+    expect(input).toEqual([])
+  })
+
+  it('preserves existing headers matching case-insensitively (trimmed) and avoids duplicates on re-run', () => {
+    const existing = [
+      { key: 'Accept', value: 'application/json', enabled: true },
+      { key: '  content-type ', value: 'text/plain', enabled: true },
+      { key: 'x-partner-id', value: 'custom-partner', enabled: false },
+    ]
+    const first = appendSnapTemplateHeaders(existing)
+    expect(first).toEqual([
+      { key: 'Accept', value: 'application/json', enabled: true },
+      { key: '  content-type ', value: 'text/plain', enabled: true },
+      { key: 'x-partner-id', value: 'custom-partner', enabled: false },
+      { key: 'X-EXTERNAL-ID', value: '{{$randomDigits:20}}', enabled: true },
+    ])
+    expect(existing).toHaveLength(3)
+
+    const second = appendSnapTemplateHeaders(first)
+    expect(second).toEqual(first)
+    expect(second).not.toBe(first)
+  })
+
+  it('returns overridden header sets per SNAP mode and empty set for non-SNAP auth', () => {
+    expect(snapOverriddenHeaders({ type: 'snap', mode: 'symmetric' })).toEqual(
+      new Set(['x-timestamp', 'authorization', 'x-signature']),
+    )
+    expect(snapOverriddenHeaders({ type: 'snap' })).toEqual(
+      new Set(['x-timestamp', 'authorization', 'x-signature']),
+    )
+    expect(snapOverriddenHeaders({ type: 'snap', mode: '   ' as never })).toEqual(
+      new Set(['x-timestamp', 'authorization', 'x-signature']),
+    )
+    expect(snapOverriddenHeaders({ type: 'snap', mode: 'asymmetric' })).toEqual(
+      new Set(['x-timestamp', 'x-client-key', 'x-signature']),
+    )
+
+    expect(snapOverriddenHeaders({ type: 'none' })).toEqual(new Set())
+    expect(snapOverriddenHeaders({ type: 'bearer', token: 't', mode: 'symmetric' })).toEqual(new Set())
+    expect(snapOverriddenHeaders({ type: 'basic', username: 'u', password: 'p', mode: 'asymmetric' })).toEqual(new Set())
+    expect(snapOverriddenHeaders({ type: 'apikey', key: 'X-API-Key', value: 'v', in: 'header' })).toEqual(new Set())
+  })
+
+  it('checks whether a header key is overridden by SNAP case-insensitively and trimmed', () => {
+    const sym = { type: 'snap', mode: 'symmetric' } as const
+    expect(isOverriddenBySnap('X-Timestamp', sym)).toBe(true)
+    expect(isOverriddenBySnap('  authorization ', sym)).toBe(true)
+    expect(isOverriddenBySnap('X-SIGNATURE', sym)).toBe(true)
+    expect(isOverriddenBySnap('X-CLIENT-KEY', sym)).toBe(false)
+    expect(isOverriddenBySnap('X-PARTNER-ID', sym)).toBe(false)
+    expect(isOverriddenBySnap('Content-Type', sym)).toBe(false)
+    expect(isOverriddenBySnap('X-EXTERNAL-ID', sym)).toBe(false)
+    expect(isOverriddenBySnap('   ', sym)).toBe(false)
+
+    const asym = { type: 'snap', mode: 'asymmetric' } as const
+    expect(isOverriddenBySnap('x-timestamp', asym)).toBe(true)
+    expect(isOverriddenBySnap(' X-Client-Key ', asym)).toBe(true)
+    expect(isOverriddenBySnap('x-signature', asym)).toBe(true)
+    expect(isOverriddenBySnap('Authorization', asym)).toBe(false)
+
+    expect(isOverriddenBySnap('X-TIMESTAMP', { type: 'none' })).toBe(false)
+    expect(isOverriddenBySnap('Authorization', { type: 'bearer', token: 't', mode: 'symmetric' })).toBe(false)
   })
 })
